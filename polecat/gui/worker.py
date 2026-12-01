@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import os
+import signal
+import threading
 import time
+import traceback
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from types import FrameType
 
 from PySide6.QtCore import QObject, QThread, Signal
 
@@ -49,7 +54,31 @@ from polecat.solvers.ballistics_1d import (
 __all__ = [
     "GUIWorkerPayload",
     "PipelineSolverWorker",
+    "install_thread_safe_signal_guard",
 ]
+
+type _SignalHandler = Callable[[int, FrameType | None], object] | int | signal.Handlers | None
+
+_ORIGINAL_SIGNAL = signal.signal
+
+
+def _thread_safe_signal(
+    signalnum: int,
+    handler: _SignalHandler,
+) -> _SignalHandler:
+    """Delegate ``signal.signal`` on the main thread; no-op safely on worker threads."""
+    if threading.current_thread() is threading.main_thread():
+        return _ORIGINAL_SIGNAL(signalnum, handler)
+    return None
+
+
+def install_thread_safe_signal_guard() -> None:
+    """Install the thread-aware ``signal.signal`` guard idempotently."""
+    if signal.signal is not _thread_safe_signal:
+        signal.signal = _thread_safe_signal
+
+
+install_thread_safe_signal_guard()
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +131,7 @@ class PipelineSolverWorker(QThread):
 
     def run(self) -> None:
         """Execute Stages 1-11 in the worker thread and emit progress signals."""
+        install_thread_safe_signal_guard()
         t0 = time.perf_counter()
         run_id = f"gui-{uuid.uuid4().hex[:8]}"
         run_dir = self._output_dir / run_id
@@ -285,5 +315,6 @@ class PipelineSolverWorker(QThread):
                     record=rec,
                 )
             )
-        except Exception as exc:
-            self.runFailed.emit(str(exc))
+        except Exception:
+            tb_text = traceback.format_exc().rstrip()
+            self.runFailed.emit(tb_text)

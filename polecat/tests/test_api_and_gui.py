@@ -5,8 +5,10 @@ from __future__ import annotations
 import io
 import json
 import os
+import signal
 import struct
 import subprocess
+import threading
 import zipfile
 from pathlib import Path
 
@@ -282,12 +284,15 @@ class TestPySide6NativeGUIAndTauriScaffold:
         assert proc.returncode == 0
         desktop_file = tmp_path / "apps" / "polecat-works.desktop"
         assert desktop_file.is_file()
-        assert "Polecat Works — TAS Engineering" in desktop_file.read_text(encoding="utf-8")
+        desktop_text = desktop_file.read_text(encoding="utf-8")
+        assert "Name=Polecat Works\n" in desktop_text
+        assert "TAS Engineering" not in desktop_text
 
         # Verify Tauri v2 & React dark workstation files
         tauri_conf = json.loads(
             (REPO_ROOT / "desktop" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
         )
+        assert tauri_conf["productName"] == "Polecat Works"
         assert tauri_conf["identifier"] == "engineering.tas.polecat"
         assert "binaries/polecat-server" in tauri_conf["bundle"]["externalBin"]
 
@@ -344,3 +349,109 @@ class TestPySide6NativeGUIAndTauriScaffold:
         assert "POST_BURN_CALIBRATING" in test_stand_tsx
         assert "Commit Static Fire to Retroactive Memory" in test_stand_tsx
         assert "Test Stand Live" in app_tsx
+
+    def test_thread_safe_signal_guard_and_worker_traceback(
+        self, tmp_path: Path, db_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+
+        from polecat.gui.main_window import PolecatMainWindow
+        from polecat.gui.worker import install_thread_safe_signal_guard
+
+        install_thread_safe_signal_guard()
+
+        # Worker threads calling signal.signal must no-op instead of raising ValueError
+        thread_errors: list[BaseException] = []
+        thread_returns: list[object] = []
+
+        def _worker_probe() -> None:
+            try:
+                thread_returns.append(signal.signal(signal.SIGINT, signal.SIG_DFL))
+            except BaseException as exc:
+                thread_errors.append(exc)
+
+        probe = threading.Thread(target=_worker_probe)
+        probe.start()
+        probe.join(timeout=5.0)
+        assert not thread_errors
+        assert thread_returns == [None]
+
+        # Main thread still delegates to real signal.signal
+        prev_handler = signal.getsignal(signal.SIGINT)
+        try:
+            returned = signal.signal(signal.SIGINT, prev_handler)
+            assert returned is not None
+        finally:
+            signal.signal(signal.SIGINT, prev_handler)
+
+        # Injected worker exception must emit full traceback to console_log
+        app = QApplication.instance() or QApplication([])
+        win = PolecatMainWindow(
+            output_dir=tmp_path / "gui_tb_out",
+            memory_db_path=tmp_path / "gui_tb_mem.db",
+            propellant_db_path=db_path,
+        )
+        failures: list[str] = []
+
+        def _boom(*_args: object, **_kwargs: object) -> object:
+            raise RuntimeError("injected-worker-boom")
+
+        monkeypatch.setattr("polecat.gui.worker.solve_ballistics_1d", _boom)
+        worker = win.trigger_pipeline_run(run_fea=False, run_thermal=False)
+        worker.runFailed.connect(failures.append)
+        assert worker.wait(30_000)
+        app.processEvents()
+
+        assert len(failures) == 1
+        assert "Traceback (most recent call last):" in failures[0]
+        assert "injected-worker-boom" in failures[0]
+        console_text = win.console_log.toPlainText()
+        assert "Traceback (most recent call last):" in console_text
+        assert "injected-worker-boom" in console_text
+        win.close()
+
+    def test_gui_app_preinit_and_worker_stage3_through_fea_and_viewport(
+        self, tmp_path: Path, db_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+        import matplotlib
+        from PySide6.QtWidgets import QApplication
+
+        import polecat.gui.app as gui_app
+        from polecat.gui.main_window import PolecatMainWindow
+
+        assert os.environ.get("MPLBACKEND") == "Agg"
+        assert matplotlib.get_backend().lower() == "agg"
+        assert gui_app.main(["polecat-gui", "--smoke-test"]) == 0
+
+        app = QApplication.instance()
+        assert app is not None
+        assert app.applicationName() == "Polecat Works"
+
+        win = PolecatMainWindow(
+            output_dir=tmp_path / "gui_e2e_out",
+            memory_db_path=tmp_path / "gui_e2e_mem.db",
+            propellant_db_path=db_path,
+        )
+        win.self_learn_checkbox.setChecked(True)
+
+        stages: list[str] = []
+        failures: list[str] = []
+        worker = win.trigger_pipeline_run(run_fea=True, run_thermal=False)
+        worker.progressChanged.connect(lambda stage, _pct, _msg: stages.append(stage))
+        worker.runFailed.connect(failures.append)
+        assert worker.wait(120_000)
+        app.processEvents()
+
+        assert failures == []
+        assert any("Stage 3: Surrogate NSGA-II Optimizer" in s for s in stages)
+        assert any("Stage 4: Headless 3D B-Rep CAD" in s for s in stages)
+        assert any("Stage 5: Gmsh C3D10 + CalculiX FEA" in s for s in stages)
+        assert win.viewport_3d.mesh_bundle is not None
+        assert win.viewport_3d.mesh_bundle.vtk_path.is_file()
+        win.viewport_3d.set_view_mode("stress")
+        assert str(win.viewport_3d.active_mode) == "stress"
+        win.viewport_3d.set_view_mode("assembly")
+        assert str(win.viewport_3d.active_mode) == "assembly"
+        win.close()

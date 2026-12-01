@@ -103,7 +103,7 @@ export const App: React.FC = () => {
   const [runSummary, setRunSummary] = useState<RunSummaryPayload | null>(null);
 
   const [logs, setLogs] = useState<string[]>([
-    "[Polecat Works — TAS Engineering] Connected to FastAPI sidecar (127.0.0.1:8765).",
+    "[Polecat Works] Connected to FastAPI sidecar (127.0.0.1:8765).",
   ]);
 
   const refreshMemory = useCallback(async () => {
@@ -238,7 +238,7 @@ export const App: React.FC = () => {
             className="h-7 w-7 rounded-md border border-slate-700 object-cover"
           />
           <span className="font-telemetry text-sm font-bold tracking-wider text-sky-400">
-            POLECAT WORKS — TAS ENGINEERING
+            POLECAT WORKS
           </span>
           <span className="text-xs font-telemetry text-slate-400">
             Cal: {catalog?.active_calibration_version ?? "nominal-v1"}

@@ -461,7 +461,7 @@ def mesh_thermo_structural_assembly(
     z_shift_fwd_mm = -45.0
     z_shift_noz_mm = 70.0
 
-    gmsh.initialize()
+    gmsh.initialize(interruptible=False)
     try:
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.model.add("polecat_thermo_structural")

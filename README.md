@@ -39,7 +39,7 @@ polecat-works/
 
 ## Download & Install Polecat Works v0.1.0 on Linux Ubuntu 26.04 LTS
 
-Follow these steps to download, build, and install **Polecat Works — TAS Engineering (`v0.1.0`)** on **Ubuntu 26.04 LTS** (Wayland or X11).
+Follow these steps to download, build, and install **Polecat Works (`v0.1.0`)** on **Ubuntu 26.04 LTS** (Wayland or X11).
 
 ### 1. Install System Dependencies (APT, CalculiX, Gmsh & Tauri GTK/WebKit)
 ```bash
@@ -64,7 +64,7 @@ export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
 ### 3. Download / Clone Polecat Works `v0.1.0`
 ```bash
-git clone https://github.com/tas-engineering/polecat-works.git polecat-works
+git clone https://github.com/v7qf6bnt7w-alt/polecat-works.git polecat-works
 cd polecat-works
 git checkout v0.1.0
 ```

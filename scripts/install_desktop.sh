@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Install Ubuntu 26.04 LTS desktop launcher for Polecat Works — TAS Engineering
+# Install Ubuntu 26.04 LTS desktop launcher for Polecat Works
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 APPS_DIR="${DESKTOP_ENTRY_DIR:-${HOME}/.local/share/applications}"
@@ -13,7 +13,7 @@ cat > "${DESKTOP_FILE}" <<EOF
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Polecat Works — TAS Engineering
+Name=Polecat Works
 Comment=Autonomous Solid Rocket Motor CEM, 3D CAD, CalculiX FEA & Self-Learning Workstation
 Path=${REPO_ROOT}
 Exec=env QT_QPA_PLATFORM=wayland;xcb "${REPO_ROOT}/.venv/bin/python" -m polecat.gui.app

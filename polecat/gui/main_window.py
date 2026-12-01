@@ -1,4 +1,4 @@
-"""Dark-mode engineering workstation main window for Polecat Works — TAS Engineering."""
+"""Dark-mode engineering workstation main window for Polecat Works."""
 
 from __future__ import annotations
 
@@ -100,7 +100,7 @@ QProgressBar::chunk {
 
 
 class PolecatMainWindow(QMainWindow):
-    """Top-level QMainWindow for Polecat Works — TAS Engineering."""
+    """Top-level QMainWindow for Polecat Works."""
 
     def __init__(
         self,
@@ -116,7 +116,7 @@ class PolecatMainWindow(QMainWindow):
         self._propellant_db_path = propellant_db_path
         self._active_worker: PipelineSolverWorker | None = None
 
-        self.setWindowTitle("Polecat Works — TAS Engineering | Solid Propulsion CEM Workstation")
+        self.setWindowTitle("Polecat Works | Solid Propulsion CEM Workstation")
         self.resize(1540, 940)
         self.setStyleSheet(DARK_WORKSTATION_QSS)
 
@@ -149,7 +149,7 @@ class PolecatMainWindow(QMainWindow):
         vbox.setContentsMargins(10, 10, 10, 10)
         vbox.setSpacing(8)
 
-        brand = QLabel("POLECAT WORKS — TAS ENGINEERING")
+        brand = QLabel("POLECAT WORKS")
         brand.setStyleSheet("color: #38BDF8; font-weight: 800; font-size: 13px;")
         vbox.addWidget(brand)
 
@@ -244,7 +244,7 @@ class PolecatMainWindow(QMainWindow):
         self.console_log = QPlainTextEdit()
         self.console_log.setReadOnly(True)
         self.console_log.setMaximumBlockCount(1000)
-        self.console_log.appendPlainText("[Polecat Works — TAS Engineering] Workstation ready.")
+        self.console_log.appendPlainText("[Polecat Works] Workstation ready.")
         vbox.addWidget(self.console_log)
 
         bottom_dock = QDockWidget("Live Solver & CalculiX Console", self)

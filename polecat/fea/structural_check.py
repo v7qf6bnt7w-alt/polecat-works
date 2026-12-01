@@ -313,7 +313,7 @@ def mesh_structural_assembly(
     inp_path = Path(output_inp_path)
     inp_path.parent.mkdir(parents=True, exist_ok=True)
 
-    gmsh.initialize()
+    gmsh.initialize(interruptible=False)
     try:
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.model.add("cem_structural_check")
