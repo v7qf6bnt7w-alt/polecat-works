@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Environments
+.venv/
+
+# Tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Generated artifacts: the property database is rebuilt deterministically
+# from the seed tables in polecat/database.py (`polecat-seed-db`).
+data/*.db
+data/*.db.tmp
+data/*.db-journal
+
+# Desktop (Node / Vite / Tauri / Rust)
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+
+# Solver scratch
+spooles.out

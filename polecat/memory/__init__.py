@@ -1,0 +1,41 @@
+"""Design lineage memory and nearest-neighbor warm-start store for Polecat Works."""
+
+from polecat.memory.design_store import (
+    DEFAULT_MEMORY_DB_PATH,
+    FEATURE_NAMES,
+    MEMORY_SCHEMA_SQL,
+    DesignRunRecord,
+    DesignRunStatus,
+    FailureDiagnostic,
+    WarmStartMatch,
+    WarmStartPriors,
+    compute_warm_start_priors,
+    featurize_design,
+    featurize_requirements,
+    get_design_lineage,
+    get_design_run,
+    get_failure_diagnostic,
+    init_memory_db,
+    query_nearest_designs,
+    record_design_run,
+)
+
+__all__ = [
+    "DEFAULT_MEMORY_DB_PATH",
+    "FEATURE_NAMES",
+    "MEMORY_SCHEMA_SQL",
+    "DesignRunRecord",
+    "DesignRunStatus",
+    "FailureDiagnostic",
+    "WarmStartMatch",
+    "WarmStartPriors",
+    "compute_warm_start_priors",
+    "featurize_design",
+    "featurize_requirements",
+    "get_design_lineage",
+    "get_design_run",
+    "get_failure_diagnostic",
+    "init_memory_db",
+    "query_nearest_designs",
+    "record_design_run",
+]

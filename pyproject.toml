@@ -1,0 +1,114 @@
+[project]
+name = "polecat-works"
+version = "0.1.0"
+description = "Deterministic, self-learning computational engineering model (CEM) for solid rocket motor design and optimization."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Polecat Works contributors" }]
+dependencies = [
+    "build123d>=0.13.0",
+    "ezdxf>=1.4.5",
+    "fastapi>=0.165.0",
+    "gmsh>=4.15.2",
+    "httpx>=0.29.0",
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+    "pandas>=3.1.2",
+    "pandas-stubs>=3.1.0.261029",
+    "pydantic>=2.7,<3",
+    "pymoo>=0.6.2",
+    "pyqtgraph>=0.14.0",
+    "pyserial-asyncio>=0.6",
+    "pyside6>=6.12.0",
+    "pyvista>=0.49.3",
+    "pyvistaqt>=0.14.1",
+    "rocketpy>=1.13.0",
+    "scipy>=1.18.1",
+    "torch>=2.2.0",
+    "trimesh>=5.2.2",
+    "uvicorn[standard]>=0.55.0",
+]
+
+[project.scripts]
+polecat = "polecat.cli:main"
+polecat-gui = "polecat.gui.app:main"
+polecat-server = "polecat.api.server:main"
+polecat-seed-db = "polecat.database:main"
+cem-seed-db = "polecat.database:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "mypy>=1.10",
+    "ruff>=0.5",
+]
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["polecat"]
+
+[tool.uv]
+package = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+
+# --------------------------------------------------------------------------- #
+# Quality gates
+# --------------------------------------------------------------------------- #
+[tool.pytest.ini_options]
+testpaths = ["polecat/tests"]
+addopts = ["-ra", "--strict-markers", "--import-mode=importlib"]
+xfail_strict = true
+filterwarnings = [
+    "ignore::DeprecationWarning:lib3mf.*",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "RUF", "PT", "ANN"]
+# SI-suffixed identifiers (e.g. `T_K`, `pressure_Pa`) are intentional and
+# carry unit information; keep pep8-naming from flagging them.
+ignore = ["N802", "N803", "N806", "N815", "SIM300"]
+
+[tool.ruff.lint.per-file-ignores]
+"polecat/tests/*" = ["ANN"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = [
+    "scipy.*",
+    "OCP.*",
+    "gmsh.*",
+    "pymoo.*",
+    "trimesh.*",
+    "pyvista.*",
+    "pyvistaqt.*",
+    "pyqtgraph.*",
+    "PySide6.*",
+    "rocketpy.*",
+    "serial.*",
+    "serial_asyncio.*",
+]
+ignore_missing_imports = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true

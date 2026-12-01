@@ -1,0 +1,47 @@
+"""Ubuntu 26.04 LTS (Wayland/X11) desktop application entry point for Polecat Works."""
+
+from __future__ import annotations
+
+import os
+import sys
+from collections.abc import Sequence
+
+from PySide6.QtWidgets import QApplication
+
+from polecat.gui.main_window import PolecatMainWindow
+
+__all__ = [
+    "configure_qt_platform",
+    "main",
+]
+
+
+def configure_qt_platform() -> str:
+    """Configure ``QT_QPA_PLATFORM=wayland;xcb`` fallback on Ubuntu when unset."""
+    if not os.environ.get("QT_QPA_PLATFORM"):
+        if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+            os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        else:
+            os.environ["QT_QPA_PLATFORM"] = "wayland;xcb"
+    return os.environ["QT_QPA_PLATFORM"]
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Launch the Polecat Works — TAS Engineering native desktop workstation."""
+    configure_qt_platform()
+    qt_args = list(argv) if argv is not None else sys.argv
+    app = QApplication.instance() or QApplication(qt_args)
+    app.setApplicationName("Polecat Works — TAS Engineering")
+    app.setOrganizationName("TAS Engineering")
+
+    win = PolecatMainWindow()
+    win.show()
+    if "--smoke-test" in qt_args:
+        app.processEvents()
+        win.close()
+        return 0
+    return int(app.exec())
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
