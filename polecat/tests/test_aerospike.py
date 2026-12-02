@@ -190,7 +190,7 @@ def test_fastapi_aerospike_pipeline_and_catalog(tmp_path: Path) -> None:
 def test_readme_contains_ubuntu_2604_install_guide() -> None:
     readme = (_REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert "Ubuntu 26.04 LTS" in readme
-    assert "v0.1.0" in readme
+    assert "v1.0.1" in readme
     assert "apt-get install" in readme
     assert "uv sync" in readme
     assert "cargo build" in readme

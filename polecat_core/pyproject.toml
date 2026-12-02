@@ -4,6 +4,6 @@ build-backend = "maturin"
 
 [project]
 name = "polecat_core"
-version = "0.1.1"
+version = "1.0.1"
 requires-python = ">=3.12"
 description = "Compiled Rust acceleration extension for Polecat Works"

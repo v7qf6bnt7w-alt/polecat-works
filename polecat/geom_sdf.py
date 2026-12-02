@@ -24,6 +24,8 @@ __all__ = [
     "ProfileInterp",
     "SdfDfmReport",
     "SdfDfmReportProtocol",
+    "SdfDiffReport",
+    "SdfDiffReportProtocol",
     "SdfNode",
     "SdfNodeProtocol",
     "SparseField",
@@ -32,6 +34,7 @@ __all__ = [
     "benchmark_volume_convergence",
     "build_blended_chamber_flange_sdf",
     "build_revolved_nozzle_sdf",
+    "diff_sparse_fields",
     "extracted_mesh_to_numpy",
     "extracted_mesh_to_trimesh",
 ]
@@ -106,6 +109,48 @@ class SdfDfmReportProtocol(Protocol):
     def passed(self) -> bool: ...
     @property
     def elapsed_ms(self) -> float: ...
+    def to_dict(self) -> dict[str, object]: ...
+
+
+class SdfDiffReportProtocol(Protocol):
+    """Typed protocol matching ``polecat_core.SdfDiffReport``."""
+
+    @property
+    def max_added_material_mm(self) -> float: ...
+    @property
+    def max_removed_material_mm(self) -> float: ...
+    @property
+    def rms_surface_deviation_mm(self) -> float: ...
+    @property
+    def mean_signed_deviation_mm(self) -> float: ...
+    @property
+    def volume_a_cm3(self) -> float: ...
+    @property
+    def volume_b_cm3(self) -> float: ...
+    @property
+    def volume_delta_cm3(self) -> float: ...
+    @property
+    def unchanged_area_pct(self) -> float: ...
+    @property
+    def added_area_pct(self) -> float: ...
+    @property
+    def removed_area_pct(self) -> float: ...
+    @property
+    def tolerance_mm(self) -> float: ...
+    @property
+    def color_scale_mm(self) -> float: ...
+    @property
+    def vertex_count(self) -> int: ...
+    @property
+    def triangle_count(self) -> int: ...
+    @property
+    def vertex_delta_phi_mm(self) -> list[float]: ...
+    @property
+    def mesh(self) -> ExtractedMeshProtocol: ...
+    @property
+    def elapsed_ms(self) -> float: ...
+    def to_glb_bytes(self) -> bytes: ...
+    def export_glb(self, path: str | Path) -> int: ...
     def to_dict(self) -> dict[str, object]: ...
 
 
@@ -210,6 +255,12 @@ class SparseFieldProtocol(Protocol):
         min_wall_mm: float = 0.70,
         ignore_bottom_mm: float | None = None,
     ) -> SdfDfmReportProtocol: ...
+    def diff_against(
+        self,
+        other: SparseFieldProtocol,
+        tolerance_mm: float = 0.05,
+        color_scale_mm: float | None = None,
+    ) -> SdfDiffReportProtocol: ...
     def slice_lpbf(
         self,
         layer_height_mm: float = 0.05,
@@ -303,15 +354,42 @@ try:
 
     ExtractedMesh: type[ExtractedMeshProtocol] | None = _polecat_core.ExtractedMesh  # type: ignore[attr-defined]
     SdfDfmReport: type[SdfDfmReportProtocol] | None = _polecat_core.SdfDfmReport  # type: ignore[attr-defined]
+    SdfDiffReport: type[SdfDiffReportProtocol] | None = _polecat_core.SdfDiffReport  # type: ignore[attr-defined]
     SdfNode: _SdfNodeClassProtocol | None = _polecat_core.SdfNode  # type: ignore[attr-defined]
     SparseField: _SparseFieldClassProtocol | None = _polecat_core.SparseField  # type: ignore[attr-defined]
+    _rust_diff_sparse_fields = _polecat_core.diff_sparse_fields  # type: ignore[attr-defined]
     SDF_KERNEL_AVAILABLE: bool = True
 except ImportError:
     ExtractedMesh = None
     SdfDfmReport = None
+    SdfDiffReport = None
     SdfNode = None
     SparseField = None
+    _rust_diff_sparse_fields = None
     SDF_KERNEL_AVAILABLE = False
+
+
+def diff_sparse_fields(
+    field_rev_a: SparseFieldProtocol,
+    field_rev_b: SparseFieldProtocol,
+    *,
+    tolerance_mm: float = 0.05,
+    color_scale_mm: float | None = None,
+) -> SdfDiffReportProtocol:
+    """Compute 3D spatial SDF deviation (``delta_phi_mm = phi_b - phi_a``) in Rust."""
+    if not SDF_KERNEL_AVAILABLE or _rust_diff_sparse_fields is None:
+        raise RuntimeError(
+            "polecat_core SDF diff kernel is not compiled. Run maturin develop --release."
+        )
+    return cast(
+        SdfDiffReportProtocol,
+        _rust_diff_sparse_fields(
+            field_rev_a,
+            field_rev_b,
+            float(tolerance_mm),
+            float(color_scale_mm) if color_scale_mm is not None else None,
+        ),
+    )
 
 
 @dataclass(frozen=True, slots=True)

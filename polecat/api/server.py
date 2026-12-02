@@ -40,6 +40,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from polecat._version import __version__
 from polecat.cad.aerospike_generator import AerospikeCADResult, generate_aerospike_cad
 from polecat.cad.dfm_validator import (
     validate_aerospike_dfm,
@@ -167,7 +168,7 @@ class HealthResponse(BaseModel):
 
     status: str = "ok"
     service: str = "polecat-works-sidecar"
-    version: str = "0.1.0"
+    version: str = __version__
 
 
 class CatalogPropellantItem(BaseModel):
@@ -1701,7 +1702,7 @@ def create_app(
 
     api = FastAPI(
         title="Polecat Works Sidecar API",
-        version="0.1.0",
+        version=__version__,
         description="Deterministic SRM CEM, CAD, CalculiX FEA, and self-learning API.",
         lifespan=lifespan,
     )

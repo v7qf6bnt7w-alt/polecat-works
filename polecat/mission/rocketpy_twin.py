@@ -25,6 +25,7 @@ from polecat.solvers.ballistics_1d import Ballistics1DSolution, solve_ballistics
 
 if TYPE_CHECKING:
     from polecat.solvers.aerospike_moc import AerospikeMOCSolution
+    from polecat.solvers.tvc_dynamics import TvcDesignSpec, TvcGncAnalysisBundle, WindGustConfig
 
 __all__ = [
     "DEFAULT_MISSION_OUTPUT_DIR",
@@ -33,6 +34,7 @@ __all__ = [
     "VehicleAirframeConfig",
     "compare_aerospike_vs_rao_mission",
     "simulate_flight_mission",
+    "simulate_tvc_controlled_mission",
 ]
 
 DEFAULT_MISSION_OUTPUT_DIR: Final[Path] = Path("outputs/mission")
@@ -406,3 +408,69 @@ def compare_aerospike_vs_rao_mission(
         rao_bell_max_mach=m_bell,
         sl_thrust_gain_pct=aerospike_sol.summary.sl_thrust_gain_pct,
     )
+
+
+def simulate_tvc_controlled_mission(
+    motor_source: Ballistics1DSolution | EngineState | DesignRequirements,
+    *,
+    cad_result: CADAssemblyResult | None = None,
+    airframe: VehicleAirframeConfig | None = None,
+    tvc_spec: TvcDesignSpec | None = None,
+    gust_cfg: WindGustConfig | None = None,
+    output_dir: str | os.PathLike[str] | None = None,
+    db_path: str | os.PathLike[str] | None = None,
+) -> tuple[FlightMissionResult, TvcGncAnalysisBundle]:
+    """Run RocketPy 6-DoF mission coupled with gain-scheduled LQR TVC wind-gust control."""
+    from polecat.solvers.tvc_dynamics import (
+        simulate_tvc_wind_gust_flight,
+        size_tvc_actuators,
+        synthesize_lqr_gain_schedule,
+    )
+
+    if isinstance(motor_source, Ballistics1DSolution):
+        sol = motor_source
+    else:
+        sol = solve_ballistics_1d(motor_source, db_path=db_path)
+
+    flight = simulate_flight_mission(
+        sol,
+        cad_result=cad_result,
+        airframe=airframe,
+        output_dir=output_dir,
+        db_path=db_path,
+    )
+    state = cad_result.state if cad_result is not None else sol.state
+    inertia, actuator = size_tvc_actuators(
+        state,
+        cad_result=cad_result,
+        spec=tvc_spec,
+        db_path=db_path,
+    )
+    schedule = synthesize_lqr_gain_schedule(
+        flight,
+        sol,
+        actuator=actuator,
+        actuator_time_constant_s=tvc_spec.actuator_time_constant_s
+        if tvc_spec is not None
+        else 0.025,
+    )
+    sim = simulate_tvc_wind_gust_flight(
+        flight,
+        sol,
+        actuator=actuator,
+        lqr_schedule=schedule,
+        gust_cfg=gust_cfg,
+        actuator_time_constant_s=tvc_spec.actuator_time_constant_s
+        if tvc_spec is not None
+        else 0.025,
+    )
+    from polecat.solvers.tvc_dynamics import TvcDesignSpec, TvcGncAnalysisBundle
+
+    bundle = TvcGncAnalysisBundle(
+        spec=tvc_spec or TvcDesignSpec(),
+        inertia=inertia,
+        actuator=actuator,
+        lqr_schedule=schedule,
+        simulation=sim,
+    )
+    return flight, bundle

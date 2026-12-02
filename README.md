@@ -1,51 +1,73 @@
-# Polecat Works
+# Polecat Works v1.0.1
 
-A deterministic, self-learning **Computational Engineering Model (CEM)** for solid
-rocket motor design, 3D B-Rep CAD generation, headless Gmsh/CalculiX FEA,
-static-fire calibration, surrogate modeling, and multi-objective architecture
-optimization.
+A deterministic, self-learning **Computational Engineering Model (CEM)** for solid,
+liquid regenerative-cooled, hybrid, and aerospike rocket propulsion — combining
+native Rust SDF/FEA/CAM/fluid kernels (`polecat_core`), B-Rep STEP/DXF CAD
+generation, headless Gmsh/CalculiX FEA, two-phase CHF & transient startup physics,
+TVC/GNC closed-loop dynamics, hardware-ready DAQ redline compilation, and a
+dual PySide6 / Tauri v2 desktop workstation.
 
 ## Principles
 
-* **Strict SI everywhere** (Pa, K, m, kg, s, N). Field names carry unit
-  suffixes, types carry machine-readable `Unit` markers, and validators reject
-  common unit slips (MPa as Pa, mm as m, g/mol as kg/mol).
+* **Strict SI everywhere** (`Pa`, `K`, `m`, `kg`, `s`, `N`, `W/m^2`). Field names
+  carry unit suffixes, types carry machine-readable `Unit` markers, and validators
+  reject common unit slips (`MPa` as `Pa`, `mm` as `m`, `g/mol` as `kg/mol`).
 * **Immutable shared state.** Solvers are pure functions
   `EngineState -> EngineState`, publishing results via `EngineState.evolve()`.
-* **Deterministic data.** The SQLite property store is rebuilt bit-for-bit
-  from version-controlled seed tables; no hidden state, no network.
-* **Closed-loop learning.** Every converged and failed candidate is recorded in
-  `polecat_memory.db` with structured physics diagnostics to warm-start future
-  optimizations and retroactively audit designs when test-stand calibrations arrive.
+* **Deterministic data.** The SQLite property store is rebuilt bit-for-bit from
+  version-controlled seed tables; no hidden state, no external network calls.
+* **Compiled Rust acceleration.** Spatial SDF kernels, Eikonal offsets, dual
+  contouring, helical cooling channels, TPMS lattices, DFM audits, CNC/LPBF CAM,
+  voxel FEM, SDF revision diffs, and two-phase CHF coolant marching run in native
+  parallel Rust (`polecat_core`) exposed via PyO3.
+* **Closed-loop learning & PLM vault.** Every design candidate and immutable
+  engineering release is archived in `polecat_memory.db` with causal physics
+  deltas and static-fire / cold-flow calibration.
 
-## Layout
+## Repository Layout
 
-```
+```text
 polecat-works/
+├── polecat_core/                  # Rust + PyO3 + Rayon native engineering kernel
+│   └── src/
+│       ├── geom/                  # Sparse SDF bricks, Eikonal, Dual Contouring, TPMS/Helix, DFM, Diff
+│       ├── cam/                   # CNC turning/grooving/threading (.ngc) & LPBF slicer
+│       ├── fea/                   # Native cut-voxel hexahedral thermal + elastic PCG FEM
+│       ├── fluids/                # Two-phase coolant boiling & Tong/Sieder-Tate CHF solver
+│       ├── physics/               # Monte Carlo tolerances, MOC water-hammer, acoustics
+│       └── daq/                   # Lock-free telemetry ring buffer & real-time redlines
 ├── polecat/
-│   ├── config.py        # Pydantic v2 SI models: DesignRequirements, EngineState, ...
-│   ├── database.py      # SQLite schema, seed data, interpolation & query API
-│   ├── cli.py           # Unified Polecat CLI (`polecat design`, `polecat status`)
-│   ├── solvers/         # 1D internal ballistics & BATES ODE solver
-│   ├── cad/             # Headless OpenCascade / build123d STEP generator
-│   ├── fea/             # Headless Gmsh C3D10 + CalculiX FEA & BESO topology opt
-│   ├── calibration/     # Static-fire log ingestion & burn-rate calibration
-│   ├── memory/          # SQLite design lineage store & warm-start retrieval
-│   ├── learning/        # PyTorch surrogate, NSGA-II optimizer & retroactive engine
-│   └── tests/           # End-to-end pytest suite
-├── data/                # materials_propellants.db & polecat_memory.db
-└── pyproject.toml
+│   ├── _version.py                # Release version ("1.0.1")
+│   ├── config.py                  # Pydantic v2 SI models: DesignRequirements, EngineState, ...
+│   ├── database.py                # SQLite schema, seed data, interpolation & query API
+│   ├── cli.py                     # Unified Polecat CLI (`polecat design`, `polecat status`)
+│   ├── solvers/                   # Ballistics, liquid bipropellant, aerospike, TVC/GNC, cryo chilldown & ignition transients
+│   ├── fluids/                    # Propellant feed network graph, NPSH, MOC transients
+│   ├── cad/                       # OpenCascade/build123d B-Rep STEP/DXF, hybrid SDF compiler, gimbal CAD
+│   ├── cam/                       # Python CNC & LPBF manufacturing pack orchestrator
+│   ├── fea/                       # Headless Gmsh C3D10 + CalculiX FEA & BESO topology optimization
+│   ├── daq/                       # Cold-flow qualification & C++17 / MicroPython redline compiler
+│   ├── mission/                   # RocketPy 6-DOF closed-loop flight digital twin
+│   ├── calibration/               # Static-fire log ingestion & burn-rate calibration
+│   ├── memory/                    # SQLite design lineage, warm-start, & Stage 34 immutable revision vault
+│   ├── learning/                  # PyTorch surrogate, NSGA-II optimizer & retroactive engine
+│   ├── gui/                       # PySide6 Obsidian workstation & interactive VTK/PyVistaQt 3D viewport
+│   └── api/                       # FastAPI + WebSocket sidecar for desktop workstation
+├── desktop/                       # Tauri v2 + React + Three.js dark desktop workstation (`v1.0.1`)
+├── scripts/install_desktop.sh     # Ubuntu 26.04 LTS desktop launcher & full build installer
+├── data/                          # materials_propellants.db & polecat_memory.db
+└── tests/                         # Comprehensive Stage 30–35 & regression pytest suites
 ```
 
-## Download & Install Polecat Works v0.1.0 on Linux Ubuntu 26.04 LTS
+## Download & Install Polecat Works v1.0.1 on Linux Ubuntu 26.04 LTS
 
-Follow these steps to download, build, and install **Polecat Works (`v0.1.0`)** on **Ubuntu 26.04 LTS** (Wayland or X11).
+Follow these steps to download, build, and install **Polecat Works (`v1.0.1`)** on **Ubuntu 26.04 LTS** (Wayland or X11).
 
-### 1. Install System Dependencies (APT, CalculiX, Gmsh & Tauri GTK/WebKit)
+### 1. Install System Dependencies (APT, CalculiX, Gmsh, Compilers & Tauri GTK/WebKit)
 ```bash
 sudo apt-get update
 sudo apt-get install -y \
-  git curl build-essential pkg-config libssl-dev \
+  git curl build-essential g++ pkg-config libssl-dev \
   libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
   calculix-ccx gmsh nodejs npm
 ```
@@ -55,40 +77,47 @@ sudo apt-get install -y \
 # Install uv for Python 3.12+ / 3.14 virtualenv & lockfile sync
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
-# Install Rust via rustup for compiling the Tauri v2 desktop shell
+# Install Rust via rustup (compiles both polecat_core PyO3 kernel and Tauri v2 desktop shell)
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 
 # Load toolchains into current shell
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 ```
 
-### 3. Download / Clone Polecat Works `v0.1.0`
+### 3. Download / Clone Polecat Works `v1.0.1`
 ```bash
 git clone https://github.com/v7qf6bnt7w-alt/polecat-works.git polecat-works
 cd polecat-works
-git checkout v0.1.0
+git checkout v1.0.1
 ```
-*(Alternatively, download and extract the `polecat-works-v0.1.0.tar.gz` release archive and `cd` into `polecat-works/`.)*
+*(Alternatively, download and extract the `polecat-works-v1.0.1.tar.gz` release archive and `cd` into `polecat-works/`.)*
 
-### 4. Set Up Python Backend & Seed Material/Propellant Database
+### 4. Set Up Python Backend, Build `polecat_core` Rust Kernel & Seed Databases
 ```bash
 uv sync
+VIRTUAL_ENV="$(pwd)/.venv" PATH="$HOME/.cargo/bin:$PATH" \
+  uvx maturin develop --release -m polecat_core/Cargo.toml
 uv run polecat-seed-db
 ```
 
-### 5. Build & Install the Tauri v2 Desktop Workstation
+### 5. Build & Install the Desktop Workstation
+You can run everything (Rust PyO3 kernel + database seed + Tauri v2 build + desktop launcher) in one command:
+```bash
+chmod +x scripts/install_desktop.sh
+./scripts/install_desktop.sh --full
+```
+Or run step-by-step:
 ```bash
 cd desktop
 npm install
 npm run build
 
-# Compile the native Ubuntu desktop app and .deb / .AppImage packages
+# Compile the native Ubuntu Tauri v2 desktop app and .deb / .AppImage packages
 cd src-tauri
 cargo build --release
 cd ../..
 
 # Install the Ubuntu 26.04 LTS application launcher icon & desktop entry
-chmod +x scripts/install_desktop.sh
 ./scripts/install_desktop.sh
 ```
 *(Optional)* To install the bundled `.deb` package system-wide after `cargo tauri build`:
@@ -99,16 +128,19 @@ sudo apt install ./desktop/src-tauri/target/release/bundle/deb/*.deb
 ### 6. Verify Installation & Launch
 ```bash
 uv run polecat --help
+uv run python -c "import polecat, polecat_core; print(polecat.__version__, polecat_core.version())"
 uv run pytest polecat/tests/test_config.py polecat/tests/test_database.py -q
+uv run polecat-gui
 ```
 
-## Quick start
+## Quick Start
 
 ```bash
 uv sync                      # create .venv with runtime + dev deps
 uv run polecat-seed-db       # build data/materials_propellants.db
-uv run pytest                # test suite
+uv run pytest                # full test suite
 uv run ruff check . && uv run mypy polecat
+cargo clippy --manifest-path polecat_core/Cargo.toml -- -D warnings
 ```
 
 ```python

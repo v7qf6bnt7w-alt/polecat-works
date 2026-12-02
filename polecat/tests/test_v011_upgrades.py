@@ -1,4 +1,4 @@
-"""End-to-end validation suite for Polecat Works v0.1.1 upgrades."""
+"""End-to-end validation suite for Polecat Works desktop/bundle upgrades."""
 
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ def test_v011_version_and_pure_black_obsidian_theme(
 
     from polecat.gui.main_window import PolecatMainWindow
 
-    assert polecat.__version__ == "0.1.1"
+    assert polecat.__version__ == "1.0.1"
     for token in (
         "#000000",
         "#090909",
@@ -85,7 +85,7 @@ def test_v011_version_and_pure_black_obsidian_theme(
         memory_db_path=tmp_path / "theme_mem.db",
         propellant_db_path=db_path,
     )
-    assert "v0.1.1" in win.windowTitle()
+    assert f"v{polecat.__version__}" in win.windowTitle()
     bg_hex = win.viewport_3d._plotter.background_color.hex_rgb
     assert bg_hex.lower() == "#000000"
     win.close()
@@ -241,7 +241,7 @@ def test_v011_universal_ap214_export_bundle(tmp_path: Path, db_path: Path) -> No
         assert validate_step_file(bundle.part_step_paths[expected_key]).is_valid_solid
 
     specs = json.loads(bundle.specs_json_path.read_text(encoding="utf-8"))
-    assert specs["polecat_version"] == "0.1.1"
+    assert specs["polecat_version"] == polecat.__version__
     assert specs["performance"]["Pc_max_Pa"] > 1.0e6
     assert specs["performance"]["F_avg_N"] > 100.0
     assert specs["performance"]["I_sp_s"] > 50.0

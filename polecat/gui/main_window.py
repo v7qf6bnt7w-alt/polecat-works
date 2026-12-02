@@ -38,6 +38,7 @@ from polecat.cad.generator import (
     derive_motor_cad_spec,
     generate_motor_cad,
 )
+from polecat.cad.gimbal_generator import GimbalCadResult, generate_tvc_gimbal_cad
 from polecat.cad.hybrid_compiler import (
     GeometryKernel,
     HybridCompilationResult,
@@ -77,9 +78,11 @@ from polecat.gui.theme import POLECAT_OBSIDIAN_QSS
 from polecat.gui.viewport_3d import Polecat3DViewport
 from polecat.gui.worker import GUIWorkerPayload, PipelineSolverWorker
 from polecat.memory.design_store import get_design_run, resolve_memory_db_path
+from polecat.memory.revision_vault import RevisionDiffReport, compare_design_revisions
 from polecat.reasoning.causal_engine import analyze_causal_physics
 from polecat.solvers.ballistics_1d import solve_ballistics_1d
 from polecat.solvers.combustion_stability import analyze_combustion_stability
+from polecat.solvers.tvc_dynamics import TvcGncAnalysisBundle, run_tvc_gnc_analysis
 
 __all__ = [
     "DARK_WORKSTATION_QSS",
@@ -142,6 +145,13 @@ class PolecatMainWindow(QMainWindow):
         self.telemetry_tabs.causal_inspector_panel.dossierExported.connect(
             lambda res: self.console_log.appendPlainText(
                 f"[Dossier] Exported Engineering Dossier ZIP: {res.zip_path}"
+            )
+        )
+        self.telemetry_tabs.tvc_gnc_panel.tvcRunRequested.connect(self.run_tvc_gnc_study)
+        self.telemetry_tabs.revision_diff_panel.compareRequested.connect(self.compare_revisions)
+        self.telemetry_tabs.revision_diff_panel.releaseUpdated.connect(
+            lambda rel_id: self.console_log.appendPlainText(
+                f"[Team Vault] Updated release record {rel_id}"
             )
         )
         right_dock = QDockWidget("Propulsion Telemetry, DFM Audit & Lineage Memory", self)
@@ -583,6 +593,85 @@ class PolecatMainWindow(QMainWindow):
         if not chosen:
             return
         self.export_cam_toolpath_pack(chosen)
+
+    def run_tvc_gnc_study(
+        self,
+        *,
+        build_gimbal_cad: bool = True,
+        run_bracket_topology_opt: bool = True,
+    ) -> tuple[TvcGncAnalysisBundle, GimbalCadResult | None]:
+        """Run Stage 33 TVC sizing, LQR wind-gust simulation, and Cardan gimbal CAD."""
+        req = self.current_design_requirements()
+        state = self._last_payload.state if self._last_payload is not None else None
+        cad = self._last_payload.cad if self._last_payload is not None else None
+        tvc_spec = self.telemetry_tabs.tvc_gnc_panel.current_tvc_spec()
+        gust_cfg = self.telemetry_tabs.tvc_gnc_panel.current_gust_config()
+        eff_state = (
+            state
+            if state is not None
+            else solve_ballistics_1d(req, db_path=self._propellant_db_path).state
+        )
+        bundle = run_tvc_gnc_analysis(
+            eff_state,
+            cad_result=cad,
+            spec=tvc_spec,
+            gust_cfg=gust_cfg,
+            output_dir=self._output_dir / "tvc_mission",
+            db_path=self._propellant_db_path,
+        )
+        gimbal_cad: GimbalCadResult | None = None
+        if build_gimbal_cad:
+            spec_or_cad: CADAssemblyResult | MotorCADSpec = (
+                cad
+                if cad is not None
+                else derive_motor_cad_spec(eff_state, db_path=self._propellant_db_path)
+            )
+            gimbal_cad = generate_tvc_gimbal_cad(
+                spec_or_cad,
+                bundle.actuator,
+                output_dir=self._output_dir / "tvc_gimbal",
+                material_id=req.casing_material_id,
+                run_bracket_topology_opt=run_bracket_topology_opt,
+                db_path=self._propellant_db_path,
+            )
+        self.telemetry_tabs.update_tvc_gnc(bundle, gimbal_cad=gimbal_cad)
+        self.console_log.appendPlainText(
+            f"[TVC & GNC] tau_req={bundle.actuator.tau_req_Nm:.2f} N*m, "
+            f"power={bundle.actuator.dual_axis_peak_elec_power_W:.1f} W, "
+            f"dispersion: {bundle.simulation.passive_dispersion_m:.2f} m -> "
+            f"{bundle.simulation.tvc_dispersion_m:.2f} m "
+            f"(-{bundle.simulation.dispersion_reduction_pct:.1f}%)."
+        )
+        return bundle, gimbal_cad
+
+    def compare_revisions(
+        self,
+        run_id_a: str,
+        run_id_b: str,
+        *,
+        voxel_size_mm: float = 0.85,
+        export_glb: bool = True,
+    ) -> RevisionDiffReport:
+        """Compare two persisted revisions via Stage 34 Rust SDF diff + causal delta analyzer."""
+        glb_path = (
+            self._output_dir / "revision_diffs" / f"{run_id_a[:8]}_vs_{run_id_b[:8]}_diff.glb"
+            if export_glb
+            else None
+        )
+        report = compare_design_revisions(
+            run_id_a,
+            run_id_b,
+            db_path=self._memory_db_path,
+            compute_spatial_diff=True,
+            voxel_size_mm=voxel_size_mm,
+            export_diff_glb_path=glb_path,
+            propellant_db_path=self._propellant_db_path,
+        )
+        if report.raw_sdf_diff is not None:
+            self.viewport_3d.load_revision_diff(report.raw_sdf_diff)
+        self.telemetry_tabs.update_revision_diff(report)
+        self.console_log.appendPlainText(f"[Revision Diff] {report.causal_narrative}")
+        return report
 
     def trigger_pipeline_run(
         self,

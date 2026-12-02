@@ -1,6 +1,6 @@
 [package]
 name = "polecat_core"
-version = "0.1.1"
+version = "1.0.1"
 edition = "2024"
 description = "Compiled PyO3 + Rayon deterministic physics kernels and lock-free DAQ parser for Polecat Works"
 

@@ -1,6 +1,7 @@
 pub mod aerospace_fields;
 pub mod csg;
 pub mod dfm_field;
+pub mod diff;
 pub mod dual_contour;
 pub mod eikonal;
 pub mod primitives;
@@ -15,6 +16,7 @@ use crate::geom::csg::{
 use crate::geom::dfm_field::{
     SdfDfmReportData, analyze_sparse_field_dfm, compute_vertex_overhang_severity,
 };
+use crate::geom::diff::{SdfDiffReportData, compute_sdf_diff};
 use crate::geom::dual_contour::{ExtractedMeshData, extract_dual_contouring_mesh};
 use crate::geom::eikonal::{
     hollow_body, mean_surface_gradient_norm, offset_shell, reinitialize_eikonal,
@@ -449,6 +451,19 @@ impl PySparseField {
             )
         });
         PySdfDfmReport { inner: report }
+    }
+
+    #[pyo3(signature = (other, tolerance_mm=0.05, color_scale_mm=None))]
+    pub fn diff_against(
+        &self,
+        py: Python<'_>,
+        other: &PySparseField,
+        tolerance_mm: f32,
+        color_scale_mm: Option<f32>,
+    ) -> PySdfDiffReport {
+        let report =
+            py.detach(|| compute_sdf_diff(&self.inner, &other.inner, tolerance_mm, color_scale_mm));
+        PySdfDiffReport { inner: report }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -912,6 +927,138 @@ impl PySdfDfmReport {
         d.set_item("elapsed_ms", self.inner.elapsed_ms)?;
         Ok(d.unbind())
     }
+}
+
+/// 3D spatial SDF deviation report (`field_rev_b - field_rev_a`) with diverging `.glb` export.
+#[pyclass(name = "SdfDiffReport", frozen)]
+#[derive(Clone)]
+pub struct PySdfDiffReport {
+    inner: SdfDiffReportData,
+}
+
+#[pymethods]
+impl PySdfDiffReport {
+    #[getter]
+    pub fn max_added_material_mm(&self) -> f64 {
+        self.inner.max_added_material_mm
+    }
+    #[getter]
+    pub fn max_removed_material_mm(&self) -> f64 {
+        self.inner.max_removed_material_mm
+    }
+    #[getter]
+    pub fn rms_surface_deviation_mm(&self) -> f64 {
+        self.inner.rms_surface_deviation_mm
+    }
+    #[getter]
+    pub fn mean_signed_deviation_mm(&self) -> f64 {
+        self.inner.mean_signed_deviation_mm
+    }
+    #[getter]
+    pub fn volume_a_cm3(&self) -> f64 {
+        self.inner.volume_a_cm3
+    }
+    #[getter]
+    pub fn volume_b_cm3(&self) -> f64 {
+        self.inner.volume_b_cm3
+    }
+    #[getter]
+    pub fn volume_delta_cm3(&self) -> f64 {
+        self.inner.volume_delta_cm3
+    }
+    #[getter]
+    pub fn unchanged_area_pct(&self) -> f64 {
+        self.inner.unchanged_area_pct
+    }
+    #[getter]
+    pub fn added_area_pct(&self) -> f64 {
+        self.inner.added_area_pct
+    }
+    #[getter]
+    pub fn removed_area_pct(&self) -> f64 {
+        self.inner.removed_area_pct
+    }
+    #[getter]
+    pub fn tolerance_mm(&self) -> f32 {
+        self.inner.tolerance_mm
+    }
+    #[getter]
+    pub fn color_scale_mm(&self) -> f32 {
+        self.inner.color_scale_mm
+    }
+    #[getter]
+    pub fn vertex_count(&self) -> usize {
+        self.inner.mesh.vertices.len()
+    }
+    #[getter]
+    pub fn triangle_count(&self) -> usize {
+        self.inner.mesh.triangles.len()
+    }
+    #[getter]
+    pub fn vertex_delta_phi_mm(&self) -> Vec<f32> {
+        self.inner.vertex_delta_phi_mm.clone()
+    }
+    #[getter]
+    pub fn mesh(&self) -> PyExtractedMesh {
+        PyExtractedMesh {
+            inner: self.inner.mesh.clone(),
+        }
+    }
+    #[getter]
+    pub fn elapsed_ms(&self) -> f64 {
+        self.inner.elapsed_ms
+    }
+
+    pub fn to_glb_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        let bytes = py.detach(|| self.inner.to_glb_bytes());
+        PyBytes::new(py, &bytes)
+    }
+
+    pub fn export_glb(&self, py: Python<'_>, path: PathBuf) -> PyResult<usize> {
+        py.detach(|| self.inner.export_glb(&path))
+            .map_err(|e| pyo3::exceptions::PyIOError::new_err(e.to_string()))
+    }
+
+    pub fn to_dict(&self, py: Python<'_>) -> PyResult<Py<pyo3::types::PyDict>> {
+        let d = pyo3::types::PyDict::new(py);
+        d.set_item("max_added_material_mm", self.inner.max_added_material_mm)?;
+        d.set_item("max_removed_material_mm", self.inner.max_removed_material_mm)?;
+        d.set_item("rms_surface_deviation_mm", self.inner.rms_surface_deviation_mm)?;
+        d.set_item("mean_signed_deviation_mm", self.inner.mean_signed_deviation_mm)?;
+        d.set_item("volume_a_cm3", self.inner.volume_a_cm3)?;
+        d.set_item("volume_b_cm3", self.inner.volume_b_cm3)?;
+        d.set_item("volume_delta_cm3", self.inner.volume_delta_cm3)?;
+        d.set_item("unchanged_area_pct", self.inner.unchanged_area_pct)?;
+        d.set_item("added_area_pct", self.inner.added_area_pct)?;
+        d.set_item("removed_area_pct", self.inner.removed_area_pct)?;
+        d.set_item("tolerance_mm", self.inner.tolerance_mm)?;
+        d.set_item("color_scale_mm", self.inner.color_scale_mm)?;
+        d.set_item("vertex_count", self.inner.mesh.vertices.len())?;
+        d.set_item("triangle_count", self.inner.mesh.triangles.len())?;
+        d.set_item("elapsed_ms", self.inner.elapsed_ms)?;
+        Ok(d.unbind())
+    }
+}
+
+/// Compare two `SparseField` revisions (`field_rev_b - field_rev_a`) across the narrow band.
+#[pyfunction]
+#[pyo3(signature = (field_rev_a, field_rev_b, tolerance_mm=0.05, color_scale_mm=None))]
+pub fn diff_sparse_fields(
+    py: Python<'_>,
+    field_rev_a: &PySparseField,
+    field_rev_b: &PySparseField,
+    tolerance_mm: f32,
+    color_scale_mm: Option<f32>,
+) -> PySdfDiffReport {
+    let report = py.detach(|| {
+        compute_sdf_diff(
+            &field_rev_a.inner,
+            &field_rev_b.inner,
+            tolerance_mm,
+            color_scale_mm,
+        )
+    });
+    PySdfDiffReport { inner: report }
 }
 
 /// Closed-form variable-pitch helical regenerative cooling channels + annular manifolds.

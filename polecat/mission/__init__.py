@@ -20,6 +20,7 @@ from polecat.mission.rocketpy_twin import (
     FlightMissionResult,
     VehicleAirframeConfig,
     simulate_flight_mission,
+    simulate_tvc_controlled_mission,
 )
 
 __all__ = [
@@ -39,5 +40,6 @@ __all__ = [
     "list_multistage_runs",
     "optimize_multistage_vehicle",
     "simulate_flight_mission",
+    "simulate_tvc_controlled_mission",
     "simulate_two_stage_mission",
 ]

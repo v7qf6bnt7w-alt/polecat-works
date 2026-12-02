@@ -240,6 +240,9 @@ export const App: React.FC = () => {
           <span className="font-telemetry text-sm font-bold tracking-wider text-sky-400">
             POLECAT WORKS
           </span>
+          <span className="text-[11px] font-telemetry text-slate-400">
+            v1.0.1
+          </span>
           <span className="text-xs font-telemetry text-slate-400">
             Cal: {catalog?.active_calibration_version ?? "nominal-v1"}
           </span>

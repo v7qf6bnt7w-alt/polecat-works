@@ -14,6 +14,7 @@ from typing import Any, Final
 
 import build123d as bd
 
+from polecat._version import __version__
 from polecat.cad.generator import CADAssemblyResult
 from polecat.database import get_material_props, get_propellant_props
 from polecat.fea.topology_opt import BESOTopologySolution
@@ -207,7 +208,7 @@ def _build_specs_payload(
         }
 
     return {
-        "polecat_version": "0.1.1",
+        "polecat_version": __version__,
         "run_id": run_id,
         "exported_utc": exported_utc,
         "propellant_chemistry": {

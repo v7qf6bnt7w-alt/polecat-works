@@ -964,10 +964,14 @@ pub fn solve_voxel_fem(field: &SparseFieldData, cfg: &VoxelFemConfig) -> VoxelFe
     let h_base = f64::from(h_base_mm) * 1.0e-3;
     let h_fine = h_base / f64::from(scale_int);
 
-    let nx0 = ((f64::from(span.x) / h_base).ceil() as i32).max(1);
-    let ny0 = ((f64::from(span.y) / h_base).ceil() as i32).max(1);
-    let nz0 = ((f64::from(span.z) / h_base).ceil() as i32).max(1);
-    let grid_origin = bmin;
+    let grid_origin = Vec3::new(
+        ((f64::from(bmin.x) / h_base).floor() * h_base) as f32,
+        ((f64::from(bmin.y) / h_base).floor() * h_base) as f32,
+        ((f64::from(bmin.z) / h_base).floor() * h_base) as f32,
+    );
+    let nx0 = (((f64::from(bmax.x) - f64::from(grid_origin.x)) / h_base).ceil() as i32).max(1);
+    let ny0 = (((f64::from(bmax.y) - f64::from(grid_origin.y)) / h_base).ceil() as i32).max(1);
+    let nz0 = (((f64::from(bmax.z) - f64::from(grid_origin.z)) / h_base).ceil() as i32).max(1);
 
     let cell_origin_m = |ix: i32, iy: i32, iz: i32| -> Vec3 {
         grid_origin
@@ -1827,8 +1831,6 @@ pub fn solve_voxel_fem(field: &SparseFieldData, cfg: &VoxelFemConfig) -> VoxelFe
 
     let z_tol = 0.6 * h_fine;
     let mut fixed_dof = vec![false; n_dof];
-    let mut x_axis_pins = 0_usize;
-    let mut y_axis_pins = 0_usize;
 
     match cfg.fix_mode {
         FixConstraintMode::ClampedZMin | FixConstraintMode::ClampedBothEnds => {
@@ -1847,6 +1849,9 @@ pub fn solve_voxel_fem(field: &SparseFieldData, cfg: &VoxelFemConfig) -> VoxelFe
             }
         }
         FixConstraintMode::AxialRollerBothEnds => {
+            let plane_tol = 1.0e-3 * h_fine;
+            let mut x_axis_pins = 0_usize;
+            let mut y_axis_pins = 0_usize;
             for (ni, p) in node_coords_m.iter().enumerate() {
                 if is_hanging[ni] {
                     continue;
@@ -1859,11 +1864,11 @@ pub fn solve_voxel_fem(field: &SparseFieldData, cfg: &VoxelFemConfig) -> VoxelFe
                         fixed_dof[3 * ni + 2] = true;
                     }
                 }
-                if py.abs() <= 0.65 * h_fine && px.abs() > h_fine {
+                if py.abs() <= plane_tol && px.abs() > h_fine {
                     fixed_dof[3 * ni + 1] = true;
                     x_axis_pins += 1;
                 }
-                if px.abs() <= 0.65 * h_fine && py.abs() > h_fine {
+                if px.abs() <= plane_tol && py.abs() > h_fine {
                     fixed_dof[3 * ni] = true;
                     y_axis_pins += 1;
                 }
@@ -2218,6 +2223,9 @@ pub fn solve_voxel_fem(field: &SparseFieldData, cfg: &VoxelFemConfig) -> VoxelFe
     let gauss_samples_nested: Vec<Vec<StressSample>> = cells
         .par_iter()
         .map(|c| {
+            if c.vol_fraction < 0.25 {
+                return Vec::new();
+            }
             let mut local = Vec::with_capacity(8);
             let inv_j = 2.0 / c.size_m;
             let mut t_elem = 0.0_f64;

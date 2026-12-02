@@ -1,4 +1,4 @@
-"""Interactive 3D VTK / PyVistaQt CAD & FEA inspection viewport for Polecat Works v0.1.1.
+"""Interactive 3D VTK / PyVistaQt CAD & FEA inspection viewport for Polecat Works v1.0.1.
 
 Supports four selectable engineering visualization modes on a pure-black ``#000000``
 canvas with subtle ``#1F1F1F`` reference grid lines:
@@ -44,7 +44,12 @@ from polecat.cad.voxel_kernel import (
 )
 from polecat.cam.toolpath_compiler import CamOverlayBundle, build_cam_overlay_bundle
 from polecat.config import DesignRequirements, MaterialId, PropellantId
-from polecat.geom_sdf import ExtractedMeshProtocol, SdfDfmReportProtocol, extracted_mesh_to_numpy
+from polecat.geom_sdf import (
+    ExtractedMeshProtocol,
+    SdfDfmReportProtocol,
+    SdfDiffReportProtocol,
+    extracted_mesh_to_numpy,
+)
 from polecat.gui.theme import (
     ASSEMBLY_PART_COLORS,
     ASSEMBLY_PART_LABELS,
@@ -70,6 +75,7 @@ type ViewportMode = Literal[
     "voxel_regen",
     "overhang",
     "cam_toolpath",
+    "revision_diff",
 ]
 VIEWPORT_MODES: Final[tuple[ViewportMode, ...]] = (
     "assembly",
@@ -80,6 +86,7 @@ VIEWPORT_MODES: Final[tuple[ViewportMode, ...]] = (
     "voxel_regen",
     "overhang",
     "cam_toolpath",
+    "revision_diff",
 )
 
 ASSEMBLY_PART_ORDER: Final[tuple[str, ...]] = (
@@ -121,6 +128,7 @@ class Polecat3DViewport(QWidget):
         self._overhang_dfm_report: SdfDfmReportProtocol | None = None
         self._overhang_severities: list[float] | None = None
         self._cam_overlay_bundle: CamOverlayBundle | None = None
+        self._revision_diff_report: SdfDiffReportProtocol | None = None
         self._native_fea_vtk_path: Path | None = None
         self._topology_stl_path: Path | None = None
         self._offscreen = _is_offscreen_qt()
@@ -159,6 +167,7 @@ class Polecat3DViewport(QWidget):
             ("voxel_regen", "Regen + TPMS"),
             ("overhang", "DFM Overhang"),
             ("cam_toolpath", "CAM & Toolpath"),
+            ("revision_diff", "3D Diff"),
         )
         for mode_key, label_txt in mode_labels:
             btn = QPushButton(label_txt)
@@ -455,6 +464,11 @@ class Polecat3DViewport(QWidget):
         """Load CNC lathe + LPBF toolpaths into the 3D viewport and switch mode."""
         self._cam_overlay_bundle = bundle
         self.set_view_mode("cam_toolpath")
+
+    def load_revision_diff(self, diff_report: SdfDiffReportProtocol) -> None:
+        """Load a Stage 34 spatial SDF revision heatmap and switch to ``revision_diff``."""
+        self._revision_diff_report = diff_report
+        self.set_view_mode("revision_diff")
 
     def _on_cam_toolpath_button_clicked(self) -> None:
         if self._cam_overlay_bundle is None:
@@ -887,6 +901,45 @@ class Polecat3DViewport(QWidget):
                 "dialect": bundle.cnc_pack.dialect,
             }
 
+    def _render_revision_diff_scene(self) -> None:
+        if self._revision_diff_report is None:
+            return
+        rep = self._revision_diff_report
+        pdata = self._extracted_mesh_to_pyvista(rep.mesh)
+        if pdata.n_points == 0:
+            return
+        deltas = np.asarray(rep.vertex_delta_phi_mm, dtype=np.float64)
+        pdata.point_data["delta_phi_mm"] = deltas
+        bnds = tuple(float(v) for v in pdata.bounds)
+        self._add_reference_grid(bnds)  # type: ignore[arg-type]
+        clipped = self._apply_clip_if_active(pdata, bnds)  # type: ignore[arg-type]
+        if clipped is None:
+            return
+        lim = max(0.25, float(rep.color_scale_mm))
+        # Diverging palette: blue (+ removed/lightweighted) <-> slate (0) <-> red (- added)
+        self._plotter.add_mesh(
+            clipped,
+            scalars="delta_phi_mm",
+            clim=[-lim, lim],
+            cmap="coolwarm_r",
+            smooth_shading=True,
+            show_edges=True,
+            edge_color=VIEWPORT_EDGE_COLOR,
+            scalar_bar_args={
+                "title": "SDF Delta Phi [mm] (-Added / +Removed)",
+                "color": "#F5F5F5",
+            },
+            name="revision_diff_mesh",
+        )
+        self._rendered_actors["revision_diff_mesh"] = {
+            "n_points": int(clipped.n_points),
+            "clipped": self._section_slice_pct > 0,
+            "max_added_material_mm": float(rep.max_added_material_mm),
+            "max_removed_material_mm": float(rep.max_removed_material_mm),
+            "rms_surface_deviation_mm": float(rep.rms_surface_deviation_mm),
+            "volume_delta_cm3": float(rep.volume_delta_cm3),
+        }
+
     def _render_current_scene(self) -> None:
         if self._plotter is None:
             return
@@ -911,6 +964,11 @@ class Polecat3DViewport(QWidget):
 
         if self._active_mode == "cam_toolpath":
             self._render_cam_toolpath_scene()
+            self._plotter.reset_camera()
+            return
+
+        if self._active_mode == "revision_diff":
+            self._render_revision_diff_scene()
             self._plotter.reset_camera()
             return
 

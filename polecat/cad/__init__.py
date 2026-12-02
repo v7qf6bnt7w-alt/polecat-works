@@ -33,6 +33,15 @@ from polecat.cad.generator import (
     generate_motor_cad,
     validate_step_file,
 )
+from polecat.cad.gimbal_generator import (
+    DEFAULT_GIMBAL_CAD_DIR,
+    BracketTopologyResult,
+    GimbalCadResult,
+    GimbalCadSpec,
+    derive_gimbal_cad_spec,
+    generate_tvc_gimbal_cad,
+    optimize_actuator_bracket_topology,
+)
 from polecat.cad.hybrid_compiler import (
     CncInterfaceBrepResult,
     GeometryKernel,
@@ -78,6 +87,7 @@ from polecat.cad.voxel_kernel import (
 )
 
 __all__ = [
+    "DEFAULT_GIMBAL_CAD_DIR",
     "DEFAULT_MC_SAMPLES",
     "DEFAULT_TOLERANCE_M",
     "DRAWING_LAYERS",
@@ -86,6 +96,7 @@ __all__ = [
     "VOXEL_AEROSPACE_AVAILABLE",
     "BOMLineItem",
     "BoltPatternSpec",
+    "BracketTopologyResult",
     "Build123dCADBuilder",
     "Build123dInterstageBuilder",
     "CADAssemblyResult",
@@ -100,6 +111,8 @@ __all__ = [
     "FRDNodalField",
     "FullStackMeshBundle",
     "GeometryKernel",
+    "GimbalCadResult",
+    "GimbalCadSpec",
     "HelicalChannelField",
     "HybridCompilationResult",
     "HybridManufacturingBundle",
@@ -122,6 +135,7 @@ __all__ = [
     "build_tpms_field",
     "build_tpms_injector_core_sdf",
     "compile_hybrid_engine",
+    "derive_gimbal_cad_spec",
     "derive_interstage_spec",
     "derive_motor_cad_spec",
     "derive_topology_design_space",
@@ -131,8 +145,10 @@ __all__ = [
     "generate_drawing_pack",
     "generate_interstage_cad",
     "generate_motor_cad",
+    "generate_tvc_gimbal_cad",
     "get_dfm_profile_rules",
     "inspect_step_overhang_angles",
+    "optimize_actuator_bracket_topology",
     "optimize_interstage_lightening_pockets",
     "parse_frd_nodal_fields",
     "run_sdf_gmsh_calculix_fea",

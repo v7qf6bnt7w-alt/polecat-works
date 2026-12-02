@@ -19,7 +19,7 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Protocol, cast
 
 if TYPE_CHECKING:
     from polecat.daq.cold_flow import ColdFlowHydraulicCalibration
@@ -50,7 +50,6 @@ from polecat.database import (
     get_bipropellant_thermochem,
     get_material_props,
 )
-from polecat.fea.thermal_coupling import compute_bartz_htc
 from polecat.solvers.ballistics_1d import (
     AMBIENT_PRESSURE_PA,
     STANDARD_GRAVITY_M_S2,
@@ -70,10 +69,195 @@ __all__ = [
     "MIN_LPBF_RIB_THICKNESS_M",
     "LinerAlloySpec",
     "LiquidBipropellantBackend",
+    "TwoPhaseCoolingProfile",
     "size_liquid_injector",
     "solve_liquid_bipropellant",
     "solve_regen_cooling_1d",
+    "solve_regen_cooling_two_phase",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class TwoPhaseCoolingProfile:
+    """Axial two-phase coolant boiling, ONB, and Tong/Sieder-Tate CHF diagnostics."""
+
+    coolant_id: str
+    x_m: FloatArray
+    t_cool_K: FloatArray
+    t_sat_K: FloatArray
+    t_onb_K: FloatArray
+    t_wall_hot_K: FloatArray
+    t_wall_cool_K: FloatArray
+    p_cool_Pa: FloatArray
+    v_cool_m_s: FloatArray
+    x_vapor: FloatArray
+    x_equilibrium: FloatArray
+    h_c_W_m2K: FloatArray
+    q_wall_W_m2: FloatArray
+    q_chf_W_m2: FloatArray
+    chf_ratio: FloatArray
+    nucleate_boiling_active: tuple[bool, ...]
+    burnout_risk_stations: tuple[int, ...]
+    flags: tuple[str, ...]
+    chf_burnout_risk: bool
+    nucleate_boiling_onset_detected: bool
+    max_vapor_quality: float
+    peak_chf_ratio: float
+    min_chf_margin_ratio: float
+    worst_chf_station_idx: int
+    worst_chf_x_m: float
+    total_pressure_drop_Pa: float
+    recommended_channel_width_scale: float
+    recommended_channel_width_m: float
+    recommended_helical_twist_deg: float
+    recommendation_summary: str
+
+
+class _PyTwoPhaseSolutionProto(Protocol):
+    x_m: list[float]
+    t_cool_k: list[float]
+    t_sat_k: list[float]
+    t_onb_k: list[float]
+    t_wall_hot_k: list[float]
+    t_wall_cool_k: list[float]
+    p_cool_pa: list[float]
+    v_cool_m_s: list[float]
+    x_vapor: list[float]
+    x_equilibrium: list[float]
+    h_c_w_m2k: list[float]
+    q_wall_w_m2: list[float]
+    q_chf_w_m2: list[float]
+    chf_ratio: list[float]
+    nucleate_boiling_active: list[bool]
+    burnout_risk_stations: list[int]
+    flags: list[str]
+    chf_burnout_risk: bool
+    nucleate_boiling_onset_detected: bool
+    max_vapor_quality: float
+    peak_chf_ratio: float
+    min_chf_margin_ratio: float
+    worst_chf_station_idx: int
+    worst_chf_x_m: float
+    total_pressure_drop_pa: float
+    recommended_channel_width_scale: float
+    recommended_channel_width_m: float
+    recommended_helical_twist_deg: float
+    recommendation_summary: str
+
+
+class _TwoPhaseCoreProto(Protocol):
+    def solve_two_phase_regen_cooling(
+        self,
+        x_m: list[float],
+        r_inner_m: list[float],
+        h_g_w_m2k: list[float],
+        t_aw_k: list[float],
+        channel_count: int,
+        channel_width_m: list[float],
+        channel_height_m: float,
+        liner_thickness_m: float,
+        liner_k_w_mk: float,
+        helical_twist_deg: float,
+        mdot_coolant_kg_s: float,
+        inlet_temp_k: float,
+        inlet_pressure_pa: float,
+        coolant_id: str,
+        surface_roughness_m: float,
+        chf_risk_fraction: float,
+    ) -> _PyTwoPhaseSolutionProto: ...
+
+
+def solve_regen_cooling_two_phase(
+    *,
+    x_m: npt.ArrayLike,
+    r_inner_m: npt.ArrayLike,
+    h_g_W_m2K: npt.ArrayLike,
+    t_aw_K: npt.ArrayLike,
+    channel_count: int,
+    channel_width_m: float | npt.ArrayLike,
+    channel_height_m: float,
+    liner_thickness_m: float,
+    liner_material: LinerAlloySpec | str = "CuCrZr",
+    helical_twist_deg: float = 0.0,
+    mdot_coolant_kg_s: float = 1.0,
+    inlet_temp_K: float = 293.15,
+    inlet_pressure_Pa: float = 3.5e6,
+    coolant_name: str = "RP-1",
+    surface_roughness_m: float = 6.0e-6,
+    chf_risk_fraction: float = 0.75,
+) -> TwoPhaseCoolingProfile:
+    """Evaluate 1D counter-flow two-phase boiling & Tong/Sieder-Tate CHF via Rust kernel."""
+    import polecat_core
+
+    core = cast(_TwoPhaseCoreProto, polecat_core)
+
+    x_arr = np.asarray(x_m, dtype=np.float64).ravel()
+    r_arr = np.asarray(r_inner_m, dtype=np.float64).ravel()
+    hg_arr = np.asarray(h_g_W_m2K, dtype=np.float64).ravel()
+    taw_arr = np.asarray(t_aw_K, dtype=np.float64).ravel()
+    if np.ndim(channel_width_m) == 0:
+        w_arr = np.full(len(x_arr), float(cast(float, channel_width_m)), dtype=np.float64)
+    else:
+        w_arr = np.asarray(channel_width_m, dtype=np.float64).ravel()
+
+    liner_spec = (
+        liner_material
+        if isinstance(liner_material, LinerAlloySpec)
+        else LINER_MATERIALS.get(liner_material, LINER_MATERIALS["CuCrZr"])
+    )
+
+    sol = core.solve_two_phase_regen_cooling(
+        x_arr.tolist(),
+        r_arr.tolist(),
+        hg_arr.tolist(),
+        taw_arr.tolist(),
+        int(channel_count),
+        w_arr.tolist(),
+        float(channel_height_m),
+        float(liner_thickness_m),
+        float(liner_spec.k_W_mK),
+        float(helical_twist_deg),
+        float(mdot_coolant_kg_s),
+        float(inlet_temp_K),
+        float(inlet_pressure_Pa),
+        str(coolant_name),
+        float(surface_roughness_m),
+        float(chf_risk_fraction),
+    )
+
+    return TwoPhaseCoolingProfile(
+        coolant_id=str(coolant_name),
+        x_m=np.asarray(sol.x_m, dtype=np.float64),
+        t_cool_K=np.asarray(sol.t_cool_k, dtype=np.float64),
+        t_sat_K=np.asarray(sol.t_sat_k, dtype=np.float64),
+        t_onb_K=np.asarray(sol.t_onb_k, dtype=np.float64),
+        t_wall_hot_K=np.asarray(sol.t_wall_hot_k, dtype=np.float64),
+        t_wall_cool_K=np.asarray(sol.t_wall_cool_k, dtype=np.float64),
+        p_cool_Pa=np.asarray(sol.p_cool_pa, dtype=np.float64),
+        v_cool_m_s=np.asarray(sol.v_cool_m_s, dtype=np.float64),
+        x_vapor=np.asarray(sol.x_vapor, dtype=np.float64),
+        x_equilibrium=np.asarray(sol.x_equilibrium, dtype=np.float64),
+        h_c_W_m2K=np.asarray(sol.h_c_w_m2k, dtype=np.float64),
+        q_wall_W_m2=np.asarray(sol.q_wall_w_m2, dtype=np.float64),
+        q_chf_W_m2=np.asarray(sol.q_chf_w_m2, dtype=np.float64),
+        chf_ratio=np.asarray(sol.chf_ratio, dtype=np.float64),
+        nucleate_boiling_active=tuple(bool(v) for v in sol.nucleate_boiling_active),
+        burnout_risk_stations=tuple(int(i) for i in sol.burnout_risk_stations),
+        flags=tuple(str(f) for f in sol.flags),
+        chf_burnout_risk=bool(sol.chf_burnout_risk),
+        nucleate_boiling_onset_detected=bool(sol.nucleate_boiling_onset_detected),
+        max_vapor_quality=float(sol.max_vapor_quality),
+        peak_chf_ratio=float(sol.peak_chf_ratio),
+        min_chf_margin_ratio=float(sol.min_chf_margin_ratio),
+        worst_chf_station_idx=int(sol.worst_chf_station_idx),
+        worst_chf_x_m=float(sol.worst_chf_x_m),
+        total_pressure_drop_Pa=float(sol.total_pressure_drop_pa),
+        recommended_channel_width_scale=float(sol.recommended_channel_width_scale),
+        recommended_channel_width_m=float(sol.recommended_channel_width_m),
+        recommended_helical_twist_deg=float(sol.recommended_helical_twist_deg),
+        recommendation_summary=str(sol.recommendation_summary),
+    )
+
 
 FloatArray = npt.NDArray[np.float64]
 
@@ -237,6 +421,8 @@ def _evaluate_channel_march(
     FloatArray,
 ]:
     """Run one 1D exit-to-injector counter-flow march for a trial channel sizing."""
+    from polecat.fea.thermal_coupling import compute_bartz_htc
+
     n_pts = len(x_m)
     cos_helix = math.cos(math.radians(helical_twist_deg))
     rho_c = pair_info.fuel_density_kg_m3
@@ -256,6 +442,8 @@ def _evaluate_channel_march(
 
     q_wall = np.empty(n_pts, dtype=np.float64)
     h_g_arr = np.empty(n_pts, dtype=np.float64)
+    t_aw_arr = np.empty(n_pts, dtype=np.float64)
+    w_ch_arr = np.empty(n_pts, dtype=np.float64)
     t_wall_hot = np.empty(n_pts, dtype=np.float64)
     t_cool = np.empty(n_pts, dtype=np.float64)
     v_cool = np.empty(n_pts, dtype=np.float64)
@@ -342,6 +530,8 @@ def _evaluate_channel_march(
 
         q_wall[idx] = q_i
         h_g_arr[idx] = h_g_i
+        t_aw_arr[idx] = t_aw_i
+        w_ch_arr[idx] = w_ch
         t_wall_hot[idx] = tw_est
         t_cool[idx] = t_c_curr
         v_cool[idx] = vel
@@ -370,6 +560,23 @@ def _evaluate_channel_march(
     hot_ratio = peak_tw / liner.T_melt_K
     ok = (hot_ratio < MAX_HOT_WALL_MELT_FRACTION) and (boil_margin >= MIN_COOLANT_BOILING_MARGIN_K)
 
+    tp_profile = solve_regen_cooling_two_phase(
+        x_m=x_m,
+        r_inner_m=r_m,
+        h_g_W_m2K=h_g_arr,
+        t_aw_K=t_aw_arr,
+        channel_count=eff_n_ch,
+        channel_width_m=w_ch_arr,
+        channel_height_m=h_ch_m,
+        liner_thickness_m=t_liner_m,
+        liner_material=liner,
+        helical_twist_deg=helical_twist_deg,
+        mdot_coolant_kg_s=mdot_fuel_kg_s,
+        inlet_temp_K=coolant_inlet_temp_K,
+        inlet_pressure_Pa=p_cool_min + dp_total,
+        coolant_name=pair_info.fuel_name,
+    )
+
     summary = RegenCoolingResult(
         channel_count=eff_n_ch,
         channel_width_throat_m=float(w_throat_obs),
@@ -387,7 +594,13 @@ def _evaluate_channel_march(
         peak_heat_flux_W_m2=float(np.max(q_wall)),
         coolant_pressure_drop_Pa=float(dp_total),
         max_coolant_velocity_m_s=float(np.max(v_cool)),
-        thermal_margin_ok=bool(ok),
+        thermal_margin_ok=bool(ok and not tp_profile.chf_burnout_risk),
+        max_vapor_quality=tp_profile.max_vapor_quality,
+        min_chf_margin_ratio=tp_profile.min_chf_margin_ratio,
+        peak_chf_utilization=tp_profile.peak_chf_ratio,
+        nucleate_boiling_onset_detected=tp_profile.nucleate_boiling_onset_detected,
+        chf_burnout_risk=tp_profile.chf_burnout_risk,
+        chf_mitigation_recommendation=tp_profile.recommendation_summary,
     )
     return summary, q_wall, h_g_arr, t_wall_hot, t_cool, v_cool
 
@@ -607,6 +820,48 @@ def solve_liquid_bipropellant(
         hg_empirical_scale=hg_emp_scale,
     )
 
+    p_cool_in = pc * (1.0 + INJECTOR_STIFFNESS_TARGET) + regen_res.coolant_pressure_drop_Pa
+    n_pts_contour = len(x_m)
+    cos_helix = math.cos(math.radians(regen_res.helical_twist_deg))
+    w_ch_profile = np.array(
+        [
+            max(
+                0.45e-3,
+                min(
+                    1.4e-3 if abs(float(x_m[i]) - z_throat) < 0.03 else 2.6e-3,
+                    0.50
+                    * (
+                        (
+                            2.0
+                            * math.pi
+                            * (float(r_m[i]) + regen_res.liner_wall_thickness_m)
+                            * cos_helix
+                        )
+                        / regen_res.channel_count
+                    ),
+                ),
+            )
+            for i in range(n_pts_contour)
+        ],
+        dtype=np.float64,
+    )
+    two_phase_profile = solve_regen_cooling_two_phase(
+        x_m=x_m,
+        r_inner_m=r_m,
+        h_g_W_m2K=h_g,
+        t_aw_K=np.full(n_pts_contour, tc_pts.flame_temp_K, dtype=np.float64),
+        channel_count=regen_res.channel_count,
+        channel_width_m=w_ch_profile,
+        channel_height_m=regen_res.channel_height_m,
+        liner_thickness_m=regen_res.liner_wall_thickness_m,
+        liner_material=liner,
+        helical_twist_deg=regen_res.helical_twist_deg,
+        mdot_coolant_kg_s=injector.mdot_fuel_kg_s,
+        inlet_temp_K=lcfg.coolant_inlet_temp_K,
+        inlet_pressure_Pa=p_cool_in,
+        coolant_name=pair_info.fuel_name,
+    )
+
     # Flat-top liquid thrust & Pc transient curve with clean ignition/shutdown ramps
     tb = float(requirements.burn_time_s)
     t_arr = np.linspace(0.0, tb, 160, dtype=np.float64)
@@ -736,6 +991,7 @@ def solve_liquid_bipropellant(
             "v_coolant_m_s": v_cool,
             "z_throat_m": z_throat,
             "liner_material": lcfg.liner_material,
+            "two_phase_cooling": two_phase_profile,
             "cold_flow_calibrated": cold_flow_calibration is not None,
             "cold_flow_calibration_tag": (
                 cold_flow_calibration.calibration_tag if cold_flow_calibration is not None else ""

@@ -20,21 +20,26 @@ from PySide6.QtWidgets import (
 
 from polecat.cad.dfm_validator import DFMValidationReport
 from polecat.cad.generator import CADAssemblyResult
+from polecat.cad.gimbal_generator import GimbalCadResult
 from polecat.config import EngineState
 from polecat.fea.thermal_coupling import ThermalCouplingResult
 from polecat.fea.topology_opt import BESOTopologySolution
 from polecat.gui.campaign_panel import PolecatCampaignMonitorPanel
 from polecat.gui.causal_inspector_panel import PolecatCausalInspectorPanel
 from polecat.gui.cold_flow_panel import PolecatColdFlowRedlinePanel
+from polecat.gui.revision_diff_panel import PolecatRevisionDiffVaultPanel
 from polecat.gui.stability_panel import PolecatStabilityCampbellPanel
+from polecat.gui.tvc_gnc_panel import PolecatTvcGncPanel
 from polecat.learning.retroactive_engine import get_pareto_champions
 from polecat.memory.design_store import (
     DesignRunRecord,
     list_design_runs,
     resolve_memory_db_path,
 )
+from polecat.memory.revision_vault import RevisionDiffReport
 from polecat.reasoning.causal_engine import CausalAnalysisBundle
 from polecat.solvers.combustion_stability import CombustionStabilityReport
+from polecat.solvers.tvc_dynamics import TvcGncAnalysisBundle
 
 __all__ = [
     "PolecatTelemetryTabs",
@@ -157,7 +162,31 @@ class PolecatTelemetryTabs(QTabWidget):
         )
         self.addTab(self.causal_inspector_panel, "Engineering Rationale & Causal Inspector")
 
+        # 8. Thrust Vector Control & Closed-Loop GNC Stability Tab (Stage 33)
+        self.tvc_gnc_panel = PolecatTvcGncPanel(parent=self)
+        self.addTab(self.tvc_gnc_panel, "TVC & GNC Stability")
+
+        # 9. Revision Diff & Team Vault Inspector Tab (Stage 34)
+        self.revision_diff_panel = PolecatRevisionDiffVaultPanel(
+            memory_db_path=self._memory_db_path,
+            parent=self,
+        )
+        self.addTab(self.revision_diff_panel, "Revision Diff & Team Vault")
+
         self.refresh_memory_table()
+
+    def update_revision_diff(self, report: RevisionDiffReport) -> None:
+        """Update the Stage 34 Revision Diff & Team Vault telemetry tab."""
+        self.revision_diff_panel.update_revision_diff(report)
+
+    def update_tvc_gnc(
+        self,
+        bundle: TvcGncAnalysisBundle,
+        *,
+        gimbal_cad: GimbalCadResult | None = None,
+    ) -> None:
+        """Update the Stage 33 TVC & GNC Stability telemetry tab."""
+        self.tvc_gnc_panel.update_tvc_analysis(bundle, gimbal_cad=gimbal_cad)
 
     def update_causal_inspector(
         self,

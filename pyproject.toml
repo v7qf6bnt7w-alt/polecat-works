@@ -1,6 +1,6 @@
 [project]
 name = "polecat-works"
-version = "0.1.1"
+version = "1.0.1"
 description = "Deterministic, self-learning computational engineering model (CEM) for solid rocket motor design and optimization."
 readme = "README.md"
 requires-python = ">=3.12"

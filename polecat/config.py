@@ -424,6 +424,12 @@ class RegenCoolingResult(_FrozenSIModel):
     coolant_pressure_drop_Pa: Pascal = Field(ge=0.0)
     max_coolant_velocity_m_s: MeterPerSecond = Field(gt=0.0)
     thermal_margin_ok: bool
+    max_vapor_quality: Dimensionless = Field(default=0.0, ge=0.0, le=1.0)
+    min_chf_margin_ratio: Dimensionless = Field(default=2.0, gt=0.0)
+    peak_chf_utilization: Dimensionless = Field(default=0.0, ge=0.0)
+    nucleate_boiling_onset_detected: bool = False
+    chf_burnout_risk: bool = False
+    chf_mitigation_recommendation: str = ""
 
 
 class HybridMotorResult(_FrozenSIModel):
