@@ -19,7 +19,11 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import dataclass
-from typing import Final
+from typing import TYPE_CHECKING, Final
+
+if TYPE_CHECKING:
+    from polecat.daq.cold_flow import ColdFlowHydraulicCalibration
+    from polecat.reasoning.empirical_law_learner import EmpiricalLawBundle
 
 import numpy as np
 import numpy.typing as npt
@@ -143,9 +147,13 @@ def size_liquid_injector(
     mdot_total_kg_s: float,
     of_ratio: float,
     pair_info: BipropellantPairInfo,
+    cd_ox_override: float | None = None,
+    cd_fuel_override: float | None = None,
+    dp_scale: float = 1.0,
 ) -> LiquidInjectorGeometry:
     """Size impinging doublet or coaxial swirl injector plate with ``dP_inj = 0.18 * Pc``."""
-    delta_p = INJECTOR_STIFFNESS_TARGET * float(chamber_pressure_Pa)
+    delta_p_nominal = INJECTOR_STIFFNESS_TARGET * float(chamber_pressure_Pa)
+    delta_p = delta_p_nominal * float(dp_scale)
     mdot_fuel = float(mdot_total_kg_s) / (1.0 + float(of_ratio))
     mdot_ox = float(mdot_total_kg_s) - mdot_fuel
 
@@ -155,6 +163,10 @@ def size_liquid_injector(
     else:
         cd_ox, cd_fuel = 0.65, 0.58
         fuel_per_elem = 1
+    if cd_ox_override is not None:
+        cd_ox = float(cd_ox_override)
+    if cd_fuel_override is not None:
+        cd_fuel = float(cd_fuel_override)
 
     # Start with element count proportional to injector face area, bounded to ensure
     # individual orifice diameters stay manufacturable (>= 0.45 mm).
@@ -213,6 +225,9 @@ def _evaluate_channel_march(
     helical_twist_deg: float,
     coolant_inlet_temp_K: float,
     c_star_eff_m_s: float,
+    f_darcy_multiplier: float = 1.0,
+    f_darcy_override: float | None = None,
+    hg_empirical_scale: float = 1.0,
 ) -> tuple[
     RegenCoolingResult,
     FloatArray,
@@ -315,7 +330,7 @@ def _evaluate_channel_march(
                 throat_curvature_radius_m=r_curv,
                 wall_temp_K=max(300.0, tw_est),
             )
-            h_g_i = h_g_raw * gas_scale
+            h_g_i = h_g_raw * gas_scale * hg_empirical_scale
             r_tot = (
                 (1.0 / max(1.0, h_g_i))
                 + r_gas_film
@@ -334,8 +349,12 @@ def _evaluate_channel_march(
         if idx > 0:
             dx = abs(float(x_m[idx] - x_m[idx - 1]))
             ds = dx / cos_helix
-            # Haaland/Blasius smooth turbulent friction factor
-            f_darcy = 0.3164 * math.pow(re, -0.25)
+            # Haaland/Blasius smooth turbulent friction factor (with cold-flow calibration hook)
+            f_darcy = (
+                float(f_darcy_override)
+                if f_darcy_override is not None
+                else 0.3164 * math.pow(re, -0.25) * float(f_darcy_multiplier)
+            )
             dp_total += f_darcy * (ds / dh) * 0.5 * rho_c * vel * vel
             d_heat_W = q_i * (2.0 * math.pi * ri * dx)
             t_c_curr += d_heat_W / (mdot_fuel_kg_s * cp_c)
@@ -389,6 +408,9 @@ def solve_regen_cooling_1d(
     helical_twist_deg: float,
     coolant_inlet_temp_K: float,
     c_star_eff_m_s: float,
+    f_darcy_multiplier: float = 1.0,
+    f_darcy_override: float | None = None,
+    hg_empirical_scale: float = 1.0,
 ) -> tuple[
     RegenCoolingResult,
     FloatArray,
@@ -435,6 +457,9 @@ def solve_regen_cooling_1d(
                     helical_twist_deg=twist,
                     coolant_inlet_temp_K=coolant_inlet_temp_K,
                     c_star_eff_m_s=c_star_eff_m_s,
+                    f_darcy_multiplier=f_darcy_multiplier,
+                    f_darcy_override=f_darcy_override,
+                    hg_empirical_scale=hg_empirical_scale,
                 )
                 summary = res_tuple[0]
                 if summary.thermal_margin_ok:
@@ -455,6 +480,9 @@ def solve_regen_cooling_1d(
 def solve_liquid_bipropellant(
     requirements: DesignRequirements,
     *,
+    cold_flow_calibration: ColdFlowHydraulicCalibration | None = None,
+    use_empirical_laws: bool = True,
+    memory_db_path: str | os.PathLike[str] | None = None,
     db_path: str | os.PathLike[str] | None = None,
 ) -> PropulsionSolution:
     """Size and evaluate a regeneratively cooled liquid bipropellant thrust chamber."""
@@ -464,14 +492,38 @@ def solve_liquid_bipropellant(
     tc_pts = get_bipropellant_thermochem(lcfg.propellant_pair_id, of_val, db_path=db_path)
 
     pc = float(requirements.design_chamber_pressure_Pa)
-    c_star_eff = pair_info.eta_c_star * tc_pts.c_star_ideal_m_s
+    laws: EmpiricalLawBundle | None = None
+    if use_empirical_laws:
+        from polecat.reasoning.empirical_law_learner import load_active_empirical_laws
+
+        laws = load_active_empirical_laws(memory_db_path)
+
+    eta_c_star_eff = pair_info.eta_c_star
+    if laws is not None and laws.discharge_efficiency is not None:
+        prelim_noz = size_nozzle(
+            design_chamber_pressure_Pa=pc,
+            target_avg_thrust_N=requirements.target_avg_thrust_N,
+            gamma=tc_pts.gamma,
+            c_star_ideal_m_s=tc_pts.c_star_ideal_m_s,
+            eta_c_star=pair_info.eta_c_star,
+            eta_nozzle=pair_info.eta_nozzle,
+            ambient_pressure_Pa=AMBIENT_PRESSURE_PA,
+        )
+        mu_gas = 6.5e-5 * math.pow(max(300.0, tc_pts.flame_temp_K) / 1800.0, 0.65)
+        re_est = (4.0 * prelim_noz.mdot) / (math.pi * prelim_noz.throat_diameter_m * mu_gas)
+        l_star_over_dt = lcfg.l_star_m / max(1.0e-4, prelim_noz.throat_diameter_m)
+        eta_c_star_eff = laws.predict_eta_c_star(
+            l_star_over_dt, re_est, fallback_eta=pair_info.eta_c_star
+        )
+
+    c_star_eff = eta_c_star_eff * tc_pts.c_star_ideal_m_s
 
     noz = size_nozzle(
         design_chamber_pressure_Pa=pc,
         target_avg_thrust_N=requirements.target_avg_thrust_N,
         gamma=tc_pts.gamma,
         c_star_ideal_m_s=tc_pts.c_star_ideal_m_s,
-        eta_c_star=pair_info.eta_c_star,
+        eta_c_star=eta_c_star_eff,
         eta_nozzle=pair_info.eta_nozzle,
         ambient_pressure_Pa=AMBIENT_PRESSURE_PA,
     )
@@ -508,9 +560,30 @@ def solve_liquid_bipropellant(
         mdot_total_kg_s=noz.mdot,
         of_ratio=of_val,
         pair_info=pair_info,
+        cd_ox_override=(
+            cold_flow_calibration.cd_ox_hot if cold_flow_calibration is not None else None
+        ),
+        cd_fuel_override=(
+            cold_flow_calibration.cd_fuel_hot if cold_flow_calibration is not None else None
+        ),
+        dp_scale=(
+            max(
+                cold_flow_calibration.ox_injector_dp_scale,
+                cold_flow_calibration.fuel_injector_dp_scale,
+            )
+            if cold_flow_calibration is not None
+            else 1.0
+        ),
     )
 
     liner = _resolve_liner_spec(lcfg.liner_material)
+    hg_emp_scale = 1.0
+    if laws is not None and laws.thermal_biot_soak is not None:
+        mu_gas = 6.5e-5 * math.pow(max(300.0, tc_pts.flame_temp_K) / 1800.0, 0.65)
+        re_liq = (4.0 * noz.mdot) / (math.pi * max(1.0e-4, noz.throat_diameter_m) * mu_gas)
+        bi_est = max(1.0e-3, (2500.0 * 1.2e-3) / max(1.0, liner.k_W_mK))
+        hg_emp_scale = laws.predict_thermal_htc_multiplier(bi_est, re_liq, 0.72)
+
     regen_res, q_wall, h_g, t_wall_hot, t_cool, v_cool = solve_regen_cooling_1d(
         x_m=x_m,
         r_m=r_m,
@@ -526,6 +599,12 @@ def solve_liquid_bipropellant(
         helical_twist_deg=lcfg.helical_twist_deg,
         coolant_inlet_temp_K=lcfg.coolant_inlet_temp_K,
         c_star_eff_m_s=c_star_eff,
+        f_darcy_multiplier=(
+            cold_flow_calibration.jacket_friction_multiplier
+            if cold_flow_calibration is not None
+            else 1.0
+        ),
+        hg_empirical_scale=hg_emp_scale,
     )
 
     # Flat-top liquid thrust & Pc transient curve with clean ignition/shutdown ramps
@@ -624,7 +703,13 @@ def solve_liquid_bipropellant(
         helical_twist_deg=regen_res.helical_twist_deg,
         injector_element_count=injector.element_count,
     )
-    final_state = base_state.evolve(cad_descriptor=desc)
+    final_state = base_state.evolve(cad_descriptor=desc).with_log(
+        "liquid_bipropellant",
+        (
+            f"Sized {pair_info.pair_id.value} regen chamber (Pc={pc * 1e-5:.1f} bar, "
+            f"eta_c*={eta_c_star_eff:.3f}, hg_scale={hg_emp_scale:.3f})"
+        ),
+    )
 
     return PropulsionSolution(
         regime=PropulsionRegime.LIQUID_REGEN,
@@ -643,12 +728,18 @@ def solve_liquid_bipropellant(
             "of_ratio": of_val,
             "flame_temp_K": tc_pts.flame_temp_K,
             "gamma": tc_pts.gamma,
+            "eta_c_star_eff": eta_c_star_eff,
+            "hg_empirical_scale": hg_emp_scale,
             "c_star_eff_m_s": c_star_eff,
             "T_wall_hot_K": t_wall_hot,
             "T_coolant_K": t_cool,
             "v_coolant_m_s": v_cool,
             "z_throat_m": z_throat,
             "liner_material": lcfg.liner_material,
+            "cold_flow_calibrated": cold_flow_calibration is not None,
+            "cold_flow_calibration_tag": (
+                cold_flow_calibration.calibration_tag if cold_flow_calibration is not None else ""
+            ),
         },
     )
 

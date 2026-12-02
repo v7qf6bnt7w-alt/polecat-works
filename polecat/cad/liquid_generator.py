@@ -24,7 +24,10 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
+
+if TYPE_CHECKING:
+    from polecat.solvers.combustion_stability import AcousticDampingGeometry
 
 import build123d as bd
 import numpy as np
@@ -100,6 +103,7 @@ class LiquidRegenCADSpec:
     oring_gland_width_m: float
     casing_material_id: MaterialId
     liner_material_name: str
+    acoustic_damping: AcousticDampingGeometry | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,7 +137,11 @@ class LiquidRegenCADResult:
         return self.parts["injector_plate"]
 
 
-def derive_liquid_regen_cad_spec(solution: PropulsionSolution) -> LiquidRegenCADSpec:
+def derive_liquid_regen_cad_spec(
+    solution: PropulsionSolution,
+    *,
+    acoustic_damping: AcousticDampingGeometry | None = None,
+) -> LiquidRegenCADSpec:
     """Extract strict-SI CAD parameters from a solved :class:`PropulsionSolution`."""
     if solution.regime is not PropulsionRegime.LIQUID_REGEN:
         raise ValueError(f"Expected LIQUID_REGEN solution, got {solution.regime}")
@@ -175,6 +183,7 @@ def derive_liquid_regen_cad_spec(solution: PropulsionSolution) -> LiquidRegenCAD
         oring_gland_width_m=2.30e-3,
         casing_material_id=state.requirements.casing_material_id,
         liner_material_name=liner_name,
+        acoustic_damping=acoustic_damping,
     )
 
 
@@ -328,10 +337,14 @@ class Build123dLiquidRegenBuilder(Build123dCADBuilder):
         return chamber_solid, channels_compound
 
     def build_injector_plate(self, spec: LiquidRegenCADSpec) -> bd.Solid:
-        """Construct multi-orifice injector plate with ISO 3601 O-ring face-seal glands."""
+        """Construct multi-orifice injector plate with optional quarter-wave cavities & baffles."""
         r_ch_mm = spec.r_chamber_m * _M_TO_MM
         r_flange_mm = spec.flange_outer_radius_m * _M_TO_MM
         t_plate_mm = spec.injector_thickness_m * _M_TO_MM
+        damping = spec.acoustic_damping
+        if damping is not None:
+            cav_depth_req_mm = max(3.5, damping.L_cavity_m * _M_TO_MM)
+            t_plate_mm = max(t_plate_mm, min(48.0, cav_depth_req_mm + 3.5))
 
         gland_d_mm = spec.oring_gland_depth_m * _M_TO_MM
         gland_w_mm = spec.oring_gland_width_m * _M_TO_MM
@@ -421,12 +434,58 @@ class Build123dLiquidRegenBuilder(Build123dCADBuilder):
                     )
                 )
 
+        # Perimeter quarter-wave acoustic resonator pockets (open to +Z chamber face)
+        if damping is not None and damping.cavity_count > 0:
+            cav_w_mm = max(2.2, min(8.0, damping.cavity_width_m * _M_TO_MM))
+            cav_r_mm = max(0.84 * r_ch_mm, r_ch_mm - 0.5 * cav_w_mm - 0.6)
+            cav_d_mm = min(t_plate_mm - 3.0, max(3.5, damping.L_cavity_m * _M_TO_MM))
+            for idx in range(int(damping.cavity_count)):
+                ang = (2.0 * math.pi * idx) / float(damping.cavity_count)
+                holes.append(
+                    bd.Solid.make_cylinder(
+                        radius=0.5 * cav_w_mm,
+                        height=cav_d_mm + 0.6,
+                        plane=bd.Plane(
+                            origin=(
+                                cav_r_mm * math.cos(ang),
+                                cav_r_mm * math.sin(ang),
+                                -cav_d_mm,
+                            )
+                        ),
+                    )
+                )
+
         plate_cut = plate.cut(*holes)
         if isinstance(plate_cut, bd.Solid):
             final_plate = plate_cut
         else:
             sols = plate_cut.solids()
             final_plate = max(sols, key=lambda s: float(s.volume)) if sols else plate
+
+        # Radial injector-face acoustic baffles protruding into +Z chamber head end
+        if damping is not None and damping.baffle_count > 0 and damping.baffle_length_m > 0.0:
+            baffle_h_mm = min(22.0, max(5.0, damping.baffle_length_m * _M_TO_MM))
+            baffle_t_mm = max(1.6, min(4.0, damping.baffle_thickness_m * _M_TO_MM))
+            r_hub_mm = max(2.2, 0.16 * r_ch_mm)
+            baffle_span_mm = max(3.0, (r_ch_mm - 0.6) - r_hub_mm)
+            baffles: list[bd.Solid] = []
+            for idx in range(int(damping.baffle_count)):
+                ang_deg = (360.0 * idx) / float(damping.baffle_count)
+                blade = bd.Solid.make_box(
+                    baffle_span_mm,
+                    baffle_t_mm,
+                    baffle_h_mm + 0.6,
+                    plane=bd.Plane(origin=(r_hub_mm, -0.5 * baffle_t_mm, -0.6)),
+                ).rotate(bd.Axis.Z, ang_deg)
+                baffles.append(blade)
+            fused = final_plate.fuse(*baffles)
+            if isinstance(fused, bd.Solid):
+                final_plate = fused
+            else:
+                sols_f = fused.solids()
+                if sols_f:
+                    final_plate = max(sols_f, key=lambda s: float(s.volume))
+
         final_plate.label = "injector_plate"
         return final_plate
 
@@ -597,13 +656,14 @@ def generate_liquid_regen_cad(
     solution: PropulsionSolution,
     *,
     output_dir: str | os.PathLike[str] = DEFAULT_LIQUID_CAD_OUTPUT_DIR,
+    acoustic_damping: AcousticDampingGeometry | None = None,
     db_path: str | os.PathLike[str] | None = None,
 ) -> LiquidRegenCADResult:
     """Build STEP solids and GLB meshes for a solved ``LIQUID_REGEN`` chamber."""
     _ = db_path
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    spec = derive_liquid_regen_cad_spec(solution)
+    spec = derive_liquid_regen_cad_spec(solution, acoustic_damping=acoustic_damping)
     builder = Build123dLiquidRegenBuilder()
 
     chamber_solid, channels_compound = builder.build_regen_chamber_and_channels(

@@ -1,6 +1,6 @@
 [project]
 name = "polecat-works"
-version = "0.1.0"
+version = "0.1.1"
 description = "Deterministic, self-learning computational engineering model (CEM) for solid rocket motor design and optimization."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -66,7 +66,7 @@ torch = [{ index = "pytorch-cpu" }]
 # Quality gates
 # --------------------------------------------------------------------------- #
 [tool.pytest.ini_options]
-testpaths = ["polecat/tests"]
+testpaths = ["polecat/tests", "tests"]
 addopts = ["-ra", "--strict-markers", "--import-mode=importlib"]
 xfail_strict = true
 filterwarnings = [
@@ -85,6 +85,7 @@ ignore = ["N802", "N803", "N806", "N815", "SIM300"]
 
 [tool.ruff.lint.per-file-ignores]
 "polecat/tests/*" = ["ANN"]
+"tests/*" = ["ANN"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -93,6 +94,8 @@ plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
 module = [
+    "polecat_core",
+    "polecat_core.*",
     "scipy.*",
     "OCP.*",
     "gmsh.*",

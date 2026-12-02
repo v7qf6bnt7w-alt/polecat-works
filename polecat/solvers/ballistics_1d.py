@@ -28,7 +28,7 @@ import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 import matplotlib
 
@@ -54,6 +54,9 @@ from polecat.database import (
     get_material_props,
     get_propellant_props,
 )
+
+if TYPE_CHECKING:
+    from polecat.reasoning.empirical_law_learner import EmpiricalLawBundle
 
 __all__ = [
     "AMBIENT_PRESSURE_PA",
@@ -472,6 +475,7 @@ def simulate_bates_ode(
     rho_p_kg_m3: float,
     burn_rate_coeff_a: float,
     pressure_exponent_n: float,
+    throat_erosion_total_m: float = 0.0,
     num_time_points: int = 401,
 ) -> BallisticsOdeResult:
     """Integrate BATES grain regression over ``[0, burn_time_s]`` with ``solve_ivp`` (RK45)."""
@@ -484,8 +488,16 @@ def simulate_bates_ode(
     r_i0 = 0.5 * grain.core_diameter_m
     seg_len0 = grain.segment_length_m
     seg_count = grain.segment_count
+    dr_t_total = max(0.0, float(throat_erosion_total_m))
 
-    def ode_rhs(_t: float, y: FloatArray) -> list[float]:
+    def _instant_throat_area(t_curr: float) -> float:
+        if dr_t_total <= 0.0:
+            return nozzle.A_t
+        frac = min(1.0, max(0.0, t_curr / burn_time_s))
+        r_t_t = nozzle.r_t + dr_t_total * frac
+        return math.pi * r_t_t * r_t_t
+
+    def ode_rhs(t_curr: float, y: FloatArray) -> list[float]:
         r = float(y[0])
         if r >= r_o:
             return [0.0]
@@ -499,13 +511,14 @@ def simulate_bates_ode(
         )
         if ab <= 0.0:
             return [0.0]
+        a_t_t = _instant_throat_area(t_curr)
         pc = _instantaneous_chamber_pressure_Pa(
             ab,
             rho_p_kg_m3=rho_p_kg_m3,
             burn_rate_coeff_a=burn_rate_coeff_a,
             pressure_exponent_n=pressure_exponent_n,
             c_star_actual_m_s=nozzle.c_star_actual_m_s,
-            throat_area_m2=nozzle.A_t,
+            throat_area_m2=a_t_t,
         )
         dr_dt = burn_rate_coeff_a * math.pow(pc, pressure_exponent_n)
         return [dr_dt]
@@ -529,10 +542,12 @@ def simulate_bates_ode(
 
     ab_list: list[float] = []
     pc_list: list[float] = []
-    for r_val in r_arr:
+    at_list: list[float] = []
+    for t_val, r_val in zip(t_arr, r_arr, strict=True):
         # At the terminal sample r -> r_o, evaluate the limiting active burning surface
         # before web extinguishment so the burnout pressure trace stays continuous.
         r_active = min(float(r_val), math.nextafter(r_o, r_i0))
+        a_t_val = _instant_throat_area(float(t_val))
         ab_val = bates_burning_area_m2(
             r_active,
             outer_radius_m=r_o,
@@ -547,16 +562,18 @@ def simulate_bates_ode(
             burn_rate_coeff_a=burn_rate_coeff_a,
             pressure_exponent_n=pressure_exponent_n,
             c_star_actual_m_s=nozzle.c_star_actual_m_s,
-            throat_area_m2=nozzle.A_t,
+            throat_area_m2=a_t_val,
         )
         ab_list.append(ab_val)
         pc_list.append(pc_val)
+        at_list.append(a_t_val)
 
     ab_arr: FloatArray = np.asarray(ab_list, dtype=np.float64)
     pc_arr: FloatArray = np.asarray(pc_list, dtype=np.float64)
-    kn_arr: FloatArray = ab_arr / nozzle.A_t
-    f_arr: FloatArray = nozzle.C_f * pc_arr * nozzle.A_t
-    mdot_arr: FloatArray = (pc_arr * nozzle.A_t) / nozzle.c_star_actual_m_s
+    at_arr: FloatArray = np.asarray(at_list, dtype=np.float64)
+    kn_arr: FloatArray = ab_arr / at_arr
+    f_arr: FloatArray = nozzle.C_f * pc_arr * at_arr
+    mdot_arr: FloatArray = (pc_arr * at_arr) / nozzle.c_star_actual_m_s
 
     total_impulse = float(trapezoid(f_arr, t_arr))
     avg_pc = float(trapezoid(pc_arr, t_arr) / burn_time_s)
@@ -665,11 +682,12 @@ def size_casing_wall(
     wall_temperature_K: float = DEFAULT_CASING_WALL_TEMP_K,
     o_ring_groove_allowance_m: float = DEFAULT_ORING_GROOVE_ALLOWANCE_M,
     length_m: float = 0.2,
+    empirical_kt_multiplier: float = 1.0,
     db_path: str | os.PathLike[str] | None = None,
 ) -> CasingSizingResult:
     """Compute minimum cylindrical casing wall thickness via Barlow's formula + O-ring groove.
 
-    Uses ``t_barlow = (P_max * r_inner * FoS) / sigma_y(T)`` and
+    Uses ``t_barlow = (empirical_kt * P_max * r_inner * FoS) / sigma_y(T)`` and
     ``t_total = t_barlow + o_ring_groove_allowance_m``.
     Either ``r_inner_m`` or ``max_outer_diameter_m`` must be supplied. When
     ``max_outer_diameter_m`` is supplied (and ``r_inner_m`` is omitted),
@@ -685,10 +703,11 @@ def size_casing_wall(
             f"o_ring_groove_allowance_m must be >= 0.0, got {o_ring_groove_allowance_m}"
         )
 
+    kt_eff = max(1.0, float(empirical_kt_multiplier))
     mat_props = get_material_props(casing_material_id, wall_temperature_K, db_path=db_path)
     sigma_y = mat_props.yield_strength_Pa
     sigma_u = mat_props.ultimate_strength_Pa
-    alpha = (max_Pc_Pa * safety_factor) / sigma_y
+    alpha = (kt_eff * max_Pc_Pa * safety_factor) / sigma_y
 
     if r_inner_m is None:
         if max_outer_diameter_m is None:
@@ -700,25 +719,25 @@ def size_casing_wall(
                 f"o_ring_groove_allowance_m ({o_ring_groove_allowance_m:.6g} m)"
             )
         r_inner = (r_outer_limit - o_ring_groove_allowance_m) / (1.0 + alpha)
-        t_barlow = (max_Pc_Pa * r_inner * safety_factor) / sigma_y
+        t_barlow = (kt_eff * max_Pc_Pa * r_inner * safety_factor) / sigma_y
         t_total = t_barlow + o_ring_groove_allowance_m
         while (2.0 * r_inner) + (2.0 * t_total) > max_outer_diameter_m:
             r_inner = math.nextafter(r_inner, 0.0)
-            t_barlow = (max_Pc_Pa * r_inner * safety_factor) / sigma_y
+            t_barlow = (kt_eff * max_Pc_Pa * r_inner * safety_factor) / sigma_y
             t_total = t_barlow + o_ring_groove_allowance_m
     else:
         if r_inner_m <= 0.0:
             raise ValueError(f"r_inner_m must be positive, got {r_inner_m}")
         r_inner = r_inner_m
-        t_barlow = (max_Pc_Pa * r_inner * safety_factor) / sigma_y
+        t_barlow = (kt_eff * max_Pc_Pa * r_inner * safety_factor) / sigma_y
         t_total = t_barlow + o_ring_groove_allowance_m
 
     r_outer = r_inner + t_total
 
-    hoop_stress = (max_Pc_Pa * r_inner) / t_barlow
+    hoop_stress = kt_eff * (max_Pc_Pa * r_inner) / t_barlow
     axial_stress = 0.5 * hoop_stress
     von_mises_stress = (math.sqrt(3.0) / 2.0) * hoop_stress
-    burst_pressure = (sigma_u * t_barlow) / r_inner
+    burst_pressure = (sigma_u * t_barlow) / (kt_eff * r_inner)
     # Margin of safety on governing Barlow hoop criterion (and >= 0 for von Mises as well).
     margin_of_safety = (sigma_y / (safety_factor * hoop_stress)) - 1.0
 
@@ -798,6 +817,8 @@ def solve_ballistics_1d(
     thermal_liner_thickness_m: float = DEFAULT_THERMAL_LINER_THICKNESS_M,
     o_ring_groove_allowance_m: float = DEFAULT_ORING_GROOVE_ALLOWANCE_M,
     num_time_points: int = 401,
+    use_empirical_laws: bool = True,
+    memory_db_path: str | os.PathLike[str] | None = None,
     db_path: str | os.PathLike[str] | None = None,
 ) -> Ballistics1DSolution:
     """Execute the coupled 1D nozzle, BATES grain ODE, and Barlow casing sizing pipeline."""
@@ -808,15 +829,49 @@ def solve_ballistics_1d(
     req = state.requirements
 
     prop_db = get_propellant_props(req.propellant_id, db_path=db_path)
+    laws: EmpiricalLawBundle | None = None
+    if use_empirical_laws:
+        from polecat.reasoning.empirical_law_learner import load_active_empirical_laws
+
+        laws = load_active_empirical_laws(memory_db_path)
+
+    eta_c_star_eff = prop_db.eta_c_star
+    if laws is not None and laws.discharge_efficiency is not None:
+        prelim_noz = size_nozzle(
+            design_chamber_pressure_Pa=req.design_chamber_pressure_Pa,
+            target_avg_thrust_N=req.target_avg_thrust_N,
+            gamma=prop_db.gamma,
+            c_star_ideal_m_s=prop_db.c_star_ideal_m_s,
+            eta_c_star=prop_db.eta_c_star,
+            eta_nozzle=prop_db.eta_nozzle,
+            ambient_pressure_Pa=ambient_pressure_Pa,
+        )
+        mu_gas = 6.5e-5 * math.pow(max(300.0, prop_db.flame_temp_K) / 1800.0, 0.65)
+        re_est = (4.0 * prelim_noz.mdot) / (math.pi * prelim_noz.throat_diameter_m * mu_gas)
+        l_star_over_dt = 0.85 / max(1.0e-4, prelim_noz.throat_diameter_m)
+        eta_c_star_eff = laws.predict_eta_c_star(
+            l_star_over_dt, re_est, fallback_eta=prop_db.eta_c_star
+        )
+
     nozzle_res = size_nozzle(
         design_chamber_pressure_Pa=req.design_chamber_pressure_Pa,
         target_avg_thrust_N=req.target_avg_thrust_N,
         gamma=prop_db.gamma,
         c_star_ideal_m_s=prop_db.c_star_ideal_m_s,
-        eta_c_star=prop_db.eta_c_star,
+        eta_c_star=eta_c_star_eff,
         eta_nozzle=prop_db.eta_nozzle,
         ambient_pressure_Pa=ambient_pressure_Pa,
     )
+
+    delta_r_t_m = 0.0
+    if laws is not None and laws.throat_erosion is not None:
+        t_melt_noz = 3300.0 if req.nozzle_material_id is MaterialId.ISOMOLDED_GRAPHITE else 1600.0
+        delta_r_t_m = laws.predict_throat_erosion_m(
+            req.design_chamber_pressure_Pa,
+            req.burn_time_s,
+            prop_db.flame_temp_K,
+            t_melt_noz,
+        )
 
     # Coupled fixed-point loop between peak chamber pressure (from RK45 ODE)
     # and preliminary Barlow + O-ring casing wall thickness inside max_outer_diameter_m.
@@ -824,8 +879,14 @@ def solve_ballistics_1d(
     casing_res: CasingSizingResult | None = None
     grain: GrainGeometry | None = None
     ode_res: BallisticsOdeResult | None = None
+    kt_empirical = 1.0
 
     for _ in range(5):
+        if laws is not None and laws.stress_concentration is not None:
+            t_wall_est = casing_res.total_wall_thickness_m if casing_res is not None else 3.0e-3
+            kt_empirical = laws.predict_stress_concentration_kt(
+                max(0.5e-3, o_ring_groove_allowance_m), 0.40e-3, t_wall_est
+            )
         prelim_casing = size_casing_wall(
             max_Pc_Pa=governing_pc,
             safety_factor=req.safety_factor,
@@ -833,6 +894,7 @@ def solve_ballistics_1d(
             max_outer_diameter_m=req.max_outer_diameter_m,
             wall_temperature_K=wall_temperature_K,
             o_ring_groove_allowance_m=o_ring_groove_allowance_m,
+            empirical_kt_multiplier=kt_empirical,
             db_path=db_path,
         )
         grain = size_bates_grain(
@@ -854,8 +916,15 @@ def solve_ballistics_1d(
             rho_p_kg_m3=prop_db.density_kg_m3,
             burn_rate_coeff_a=prop_db.burn_rate_coeff_a,
             pressure_exponent_n=prop_db.pressure_exponent_n,
+            throat_erosion_total_m=delta_r_t_m,
             num_time_points=num_time_points,
         )
+        if laws is not None and laws.stress_concentration is not None:
+            kt_empirical = laws.predict_stress_concentration_kt(
+                max(0.5e-3, o_ring_groove_allowance_m),
+                0.40e-3,
+                prelim_casing.total_wall_thickness_m,
+            )
         casing_res = size_casing_wall(
             max_Pc_Pa=ode_res.max_Pc_Pa,
             safety_factor=req.safety_factor,
@@ -864,6 +933,7 @@ def solve_ballistics_1d(
             wall_temperature_K=wall_temperature_K,
             o_ring_groove_allowance_m=o_ring_groove_allowance_m,
             length_m=grain.total_length_m * 1.10,  # 10% axial margin for closures/retention
+            empirical_kt_multiplier=kt_empirical,
             db_path=db_path,
         )
         if abs(ode_res.max_Pc_Pa - governing_pc) / ode_res.max_Pc_Pa < 1.0e-11:
@@ -883,16 +953,23 @@ def solve_ballistics_1d(
         gamma=prop_db.gamma,
         flame_temp_K=prop_db.flame_temp_K,
         molar_mass_kg_mol=prop_db.molar_mass_kg_mol,
-        eta_c_star=prop_db.eta_c_star,
+        eta_c_star=eta_c_star_eff,
         eta_nozzle=prop_db.eta_nozzle,
     )
 
+    law_note = (
+        f"; empirical_laws(eta_c*={eta_c_star_eff:.3f}, dr_t={delta_r_t_m * 1e3:.3f}mm, "
+        f"Kt={kt_empirical:.3f})"
+        if laws is not None and len(laws.all_laws()) > 0
+        else ""
+    )
     updated_state = state.with_log(
         "ballistics_1d",
         (
             f"Sized {grain.segment_count}-segment BATES grain & nozzle "
             f"(eps={nozzle_res.expansion_ratio:.2f}, Cf={nozzle_res.C_f:.3f}, "
-            f"max_Pc={ode_res.max_Pc_Pa * 1e-6:.3f} MPa, It={ode_res.total_impulse_Ns:.1f} N*s)"
+            f"max_Pc={ode_res.max_Pc_Pa * 1e-6:.3f} MPa, "
+            f"It={ode_res.total_impulse_Ns:.1f} N*s{law_note})"
         ),
         propellant=prop_state,
         grain=grain,

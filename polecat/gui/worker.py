@@ -29,6 +29,7 @@ from polecat.fea.thermal_coupling import (
     ThermalCouplingResult,
     run_coupled_thermo_structural_fea,
 )
+from polecat.fea.topology_opt import BESOTopologySolution, run_topology_optimization
 from polecat.learning.optimizer import optimize_engine_architecture
 from polecat.learning.retroactive_engine import (
     groove_stress_multiplier,
@@ -94,6 +95,7 @@ class GUIWorkerPayload:
     dfm: DFMValidationReport
     mesh_bundle: ExportedMeshBundle
     record: DesignRunRecord
+    topology: BESOTopologySolution | None = None
 
 
 class PipelineSolverWorker(QThread):
@@ -111,6 +113,9 @@ class PipelineSolverWorker(QThread):
         self_learn: bool = False,
         run_fea: bool = True,
         run_thermal: bool = True,
+        run_topology: bool = False,
+        pure_analytical_symbolic_mode: bool = False,
+        topo_mass_reduction_pct: float = 45.0,
         output_dir: str | os.PathLike[str] = "outputs/gui_run",
         memory_db_path: str | os.PathLike[str] | None = None,
         propellant_db_path: str | os.PathLike[str] | None = None,
@@ -122,6 +127,9 @@ class PipelineSolverWorker(QThread):
         self._self_learn = self_learn
         self._run_fea = run_fea
         self._run_thermal = run_thermal
+        self._run_topology = run_topology
+        self._pure_analytical_symbolic_mode = bool(pure_analytical_symbolic_mode)
+        self._topo_mass_reduction_pct = float(topo_mass_reduction_pct)
         self._output_dir = Path(output_dir)
         self._memory_db_path = resolve_memory_db_path(memory_db_path)
         self._propellant_db_path = propellant_db_path
@@ -164,19 +172,35 @@ class PipelineSolverWorker(QThread):
                 24,
                 f"[{run_id}] Solving isentropic nozzle & RK45 BATES grain regression...",
             )
-            sol_1d = solve_ballistics_1d(req, db_path=self._propellant_db_path)
+            sol_1d = solve_ballistics_1d(
+                req,
+                use_empirical_laws=True,
+                memory_db_path=self._memory_db_path,
+                db_path=self._propellant_db_path,
+            )
             active_state = sol_1d.state
 
             if self._self_learn:
+                stage_lbl = (
+                    "Stage 3: Pure Analytical + Symbolic NSGA-II"
+                    if self._pure_analytical_symbolic_mode
+                    else "Stage 3: Surrogate NSGA-II Optimizer"
+                )
+                mode_lbl = (
+                    "100% Pure Analytical + Symbolic Mode"
+                    if self._pure_analytical_symbolic_mode
+                    else "surrogate"
+                )
                 self._emit_step(
-                    "Stage 3: Surrogate NSGA-II Optimizer",
+                    stage_lbl,
                     40,
-                    f"[{run_id}] Evaluating 2,200+ candidate architectures via surrogate...",
+                    f"[{run_id}] Evaluating 2,200+ candidate architectures via {mode_lbl}...",
                 )
                 opt_res = optimize_engine_architecture(
                     req,
                     output_dir=run_dir / "optimization",
                     wall_temperature_K=soak_prior.predicted_wall_temp_K,
+                    pure_analytical_symbolic_mode=self._pure_analytical_symbolic_mode,
                     db_path=self._memory_db_path,
                     propellant_db_path=self._propellant_db_path,
                 )
@@ -209,6 +233,8 @@ class PipelineSolverWorker(QThread):
                     mesh_size_from_curvature=12,
                     mesh_size_min_mm=3.0,
                     mesh_size_max_mm=15.0,
+                    use_empirical_laws=True,
+                    memory_db_path=self._memory_db_path,
                     db_path=self._propellant_db_path,
                 )
                 fea_frd = fea_res.frd_path
@@ -229,6 +255,8 @@ class PipelineSolverWorker(QThread):
                     mesh_size_from_curvature=11,
                     mesh_size_min_mm=3.0,
                     mesh_size_max_mm=15.0,
+                    use_empirical_laws=True,
+                    memory_db_path=self._memory_db_path,
                     db_path=self._propellant_db_path,
                 )
                 active_state = thermal_res.state
@@ -236,6 +264,24 @@ class PipelineSolverWorker(QThread):
                 peak_temps = thermal_res.thermal.peak_nodal_temps_K
                 if fea_frd is None:
                     fea_frd = thermal_res.static_frd_path
+
+            topo_res: BESOTopologySolution | None = None
+            if self._run_topology:
+                self._emit_step(
+                    "Stage 6B: 3-Zone BESO Topology Optimization",
+                    86,
+                    f"[{run_id}] Optimizing bulkhead, nozzle ribs & aft collar "
+                    f"({self._topo_mass_reduction_pct:.0f}% mass reduction)...",
+                )
+                topo_res = run_topology_optimization(
+                    active_state,
+                    output_dir=run_dir / "topology",
+                    target_mass_reduction_fraction=max(
+                        0.20, min(0.55, self._topo_mass_reduction_pct / 100.0)
+                    ),
+                    db_path=self._propellant_db_path,
+                )
+                active_state = topo_res.state
 
             self._emit_step(
                 "Stage 7: Pre-Release DFM & Surrogate MC",
@@ -278,11 +324,12 @@ class PipelineSolverWorker(QThread):
                 db_path=self._memory_db_path,
                 propellant_db_path=self._propellant_db_path,
             )
-            retrain_if_ready(
-                models_dir=run_dir.parent.parent / "models",
-                db_path=self._memory_db_path,
-                propellant_db_path=self._propellant_db_path,
-            )
+            if not self._pure_analytical_symbolic_mode:
+                retrain_if_ready(
+                    models_dir=run_dir.parent.parent / "models",
+                    db_path=self._memory_db_path,
+                    propellant_db_path=self._propellant_db_path,
+                )
             retroactive_audit(
                 "gui-auto-audit",
                 propellant_id=req.propellant_id,
@@ -313,6 +360,7 @@ class PipelineSolverWorker(QThread):
                     dfm=dfm_rep,
                     mesh_bundle=bundle,
                     record=rec,
+                    topology=topo_res,
                 )
             )
         except Exception:

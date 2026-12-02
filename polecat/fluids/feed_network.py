@@ -21,7 +21,10 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
+
+if TYPE_CHECKING:
+    from polecat.daq.cold_flow import ColdFlowHydraulicCalibration
 
 import numpy as np
 import numpy.typing as npt
@@ -33,6 +36,7 @@ from polecat.config import (
     LiquidEngineConfig,
     PropulsionRegime,
 )
+from polecat.core_accel import solve_water_hammer_moc
 from polecat.database import BipropellantPairInfo, get_bipropellant_pair_info
 from polecat.solvers.ballistics_1d import STANDARD_GRAVITY_M_S2
 from polecat.solvers.base_propulsion import PropulsionSolution
@@ -394,125 +398,28 @@ def simulate_valve_moc_transient(
     transient_duration_s: float = VALVE_TRANSIENT_DURATION_S,
 ) -> MOCTransientResult:
     """Simulate a 50 ms main-valve opening & shutdown transient via 1D Method of Characteristics."""
-    rho = fluid.density_kg_m3
-    area = 0.25 * math.pi * pipe_diameter_m * pipe_diameter_m
-    q_steady = mdot_steady_kg_s / rho
-    v_steady = q_steady / max(1.0e-9, area)
-    re = (rho * v_steady * pipe_diameter_m) / fluid.viscosity_Pa_s
-    f_d = _haaland_friction_factor(re, _DEFAULT_PIPE_ROUGHNESS_M / pipe_diameter_m)
-
-    # Korteweg wave speed in elastic stainless steel pipe
-    elastic_term = (fluid.bulk_modulus_Pa * pipe_diameter_m) / (
-        _SS316L_YOUNGS_MODULUS_PA * _DEFAULT_PIPE_WALL_M
+    moc = solve_water_hammer_moc(
+        density_kg_m3=fluid.density_kg_m3,
+        viscosity_pa_s=fluid.viscosity_Pa_s,
+        bulk_modulus_pa=fluid.bulk_modulus_Pa,
+        mdot_steady_kg_s=mdot_steady_kg_s,
+        pipe_diameter_m=pipe_diameter_m,
+        pipe_length_m=pipe_length_m,
+        upstream_pressure_pa=upstream_pressure_Pa,
+        downstream_pressure_pa=downstream_pressure_Pa,
+        transient_duration_s=transient_duration_s,
+        n_seg=16,
     )
-    a_wave = math.sqrt((fluid.bulk_modulus_Pa / rho) / (1.0 + elastic_term))
-    a_wave = max(550.0, min(1400.0, a_wave))
-
-    n_seg = 16
-    dx = pipe_length_m / n_seg
-    dt = dx / a_wave  # Exact Courant number Cr = 1.0
-    b_char = a_wave / (_G0 * area)
-    r_fric = (f_d * dx) / (2.0 * _G0 * pipe_diameter_m * area * area)
-
-    h_up = upstream_pressure_Pa / (rho * _G0)
-    h_down = downstream_pressure_Pa / (rho * _G0)
-    h_fric_ss = n_seg * r_fric * q_steady * q_steady
-    dh_valve_ss = max(1.0, (h_up - h_fric_ss) - h_down)
-    c_v_head = (q_steady * q_steady) / dh_valve_ss
-
-    # Timeline: [0, T_tr] open 0->1; [T_tr, T_hold_end] steady hold;
-    # [T_hold_end, T_hold_end+T_tr] shutdown 1->0; [..., T_total] ringdown
-    t_tr = max(0.010, float(transient_duration_s))
-    t_hold_end = t_tr + 0.060
-    t_close_end = t_hold_end + t_tr
-    t_total = t_close_end + 0.050
-    n_steps = math.ceil(t_total / dt)
-
-    def valve_tau(t_val: float) -> float:
-        if t_val < t_tr:
-            x = t_val / t_tr
-            return float(x * x * (3.0 - 2.0 * x))
-        if t_val < t_hold_end:
-            return 1.0
-        if t_val < t_close_end:
-            x = 1.0 - (t_val - t_hold_end) / t_tr
-            return float(max(0.0, x * x * (3.0 - 2.0 * x)))
-        return 0.0
-
-    # Initialize at stagnant closed pressure
-    h_curr = np.full(n_seg + 1, h_up, dtype=np.float64)
-    q_curr = np.zeros(n_seg + 1, dtype=np.float64)
-
-    t_out = np.empty(n_steps, dtype=np.float64)
-    tau_out = np.empty(n_steps, dtype=np.float64)
-    p_valve_out = np.empty(n_steps, dtype=np.float64)
-    p_man_out = np.empty(n_steps, dtype=np.float64)
-    q_valve_out = np.empty(n_steps, dtype=np.float64)
-
-    p_steady_node = (h_up - h_fric_ss) * rho * _G0
-
-    for k in range(n_steps):
-        tk = k * dt
-        tau = valve_tau(tk)
-        h_next = np.empty_like(h_curr)
-        q_next = np.empty_like(q_curr)
-
-        # Interior nodes (C+ and C- compatibility equations)
-        for i in range(1, n_seg):
-            c_p = h_curr[i - 1] + q_curr[i - 1] * (b_char - r_fric * abs(q_curr[i - 1]))
-            c_m = h_curr[i + 1] - q_curr[i + 1] * (b_char - r_fric * abs(q_curr[i + 1]))
-            h_next[i] = 0.5 * (c_p + c_m)
-            q_next[i] = (c_p - c_m) / (2.0 * b_char)
-
-        # Upstream reservoir/pump discharge boundary
-        c_m0 = h_curr[1] - q_curr[1] * (b_char - r_fric * abs(q_curr[1]))
-        h_next[0] = h_up
-        q_next[0] = (h_up - c_m0) / b_char
-
-        # Downstream main-valve boundary
-        c_pn = h_curr[n_seg - 1] + q_curr[n_seg - 1] * (b_char - r_fric * abs(q_curr[n_seg - 1]))
-        if tau <= 1.0e-5:
-            q_n = 0.0
-            h_n = c_pn
-        else:
-            c_val = (tau * tau) * c_v_head
-            if c_pn >= h_down:
-                disc = math.sqrt((c_val * b_char) ** 2 + 4.0 * c_val * (c_pn - h_down))
-                q_n = 0.5 * (-c_val * b_char + disc)
-            else:
-                disc = math.sqrt((c_val * b_char) ** 2 + 4.0 * c_val * (h_down - c_pn))
-                q_n = -0.5 * (-c_val * b_char + disc)
-            h_n = c_pn - b_char * q_n
-        q_next[n_seg] = q_n
-        h_next[n_seg] = h_n
-
-        h_curr = h_next
-        q_curr = q_next
-
-        t_out[k] = tk
-        tau_out[k] = tau
-        p_valve_out[k] = max(0.5e5, h_n * rho * _G0)
-        p_man_out[k] = max(0.5e5, downstream_pressure_Pa + 0.30 * (h_n * rho * _G0 - p_steady_node))
-        q_valve_out[k] = q_n
-
-    # Subsample cleanly to ~160 points preserving peak water-hammer spike
-    stride = max(1, n_steps // 160)
-    idx_list = list(range(0, n_steps, stride))
-    i_peak = int(np.argmax(p_valve_out))
-    if i_peak not in idx_list:
-        idx_list = sorted({*idx_list, i_peak, n_steps - 1})
-    p_peak = float(np.max(p_valve_out))
-
     return MOCTransientResult(
-        t_s=t_out[idx_list],
-        valve_opening=tau_out[idx_list],
-        P_valve_upstream_Pa=p_valve_out[idx_list],
-        P_manifold_Pa=p_man_out[idx_list],
-        Q_valve_m3_s=q_valve_out[idx_list],
-        wave_speed_m_s=a_wave,
-        P_steady_Pa=p_steady_node,
-        P_surge_max_Pa=p_peak,
-        surge_ratio=p_peak / max(1.0, p_steady_node),
+        t_s=moc.t_s,
+        valve_opening=moc.valve_opening,
+        P_valve_upstream_Pa=moc.P_valve_upstream_Pa,
+        P_manifold_Pa=moc.P_manifold_Pa,
+        Q_valve_m3_s=moc.Q_valve_m3_s,
+        wave_speed_m_s=moc.wave_speed_m_s,
+        P_steady_Pa=moc.P_steady_Pa,
+        P_surge_max_Pa=moc.P_surge_max_Pa,
+        surge_ratio=moc.surge_ratio,
     )
 
 
@@ -668,6 +575,7 @@ def analyze_feed_network(
     solution: PropulsionSolution,
     *,
     feed_architecture: FeedArchitecture | str | None = None,
+    cold_flow_calibration: ColdFlowHydraulicCalibration | None = None,
     db_path: str | os.PathLike[str] | None = None,
 ) -> FeedNetworkAnalysis:
     """Evaluate 1D steady cascade, NPSH, MOC valve surge, and chugging on a solved engine."""
@@ -700,13 +608,25 @@ def analyze_feed_network(
     c_star_eff = float(solution.extra.get("c_star_eff_m_s", 1600.0))
     tau_c_star_s = lcfg.l_star_m / max(100.0, c_star_eff)
 
+    ox_inj_dp = inj.delta_p_inj_Pa
+    fuel_inj_dp = inj.delta_p_inj_Pa
+    jacket_dp = rc.coolant_pressure_drop_Pa
+    if cold_flow_calibration is not None:
+        already_applied = (
+            solution.extra.get("cold_flow_calibration_tag") == cold_flow_calibration.calibration_tag
+        )
+        if not already_applied:
+            ox_inj_dp *= cold_flow_calibration.ox_injector_dp_scale
+            fuel_inj_dp *= cold_flow_calibration.fuel_injector_dp_scale
+            jacket_dp *= cold_flow_calibration.jacket_friction_multiplier
+
     ox_line = _solve_single_feed_line(
         line_name="Oxidizer",
         feed_architecture=arch,
         mdot_kg_s=inj.mdot_ox_kg_s,
         fluid=ox_fluid,
         chamber_pressure_Pa=pc,
-        injector_dp_Pa=inj.delta_p_inj_Pa,
+        injector_dp_Pa=ox_inj_dp,
         jacket_dp_Pa=0.0,
         tau_c_star_s=tau_c_star_s,
     )
@@ -716,8 +636,8 @@ def analyze_feed_network(
         mdot_kg_s=inj.mdot_fuel_kg_s,
         fluid=fuel_fluid,
         chamber_pressure_Pa=pc,
-        injector_dp_Pa=inj.delta_p_inj_Pa,
-        jacket_dp_Pa=rc.coolant_pressure_drop_Pa,
+        injector_dp_Pa=fuel_inj_dp,
+        jacket_dp_Pa=jacket_dp,
         tau_c_star_s=tau_c_star_s,
     )
 

@@ -18,12 +18,23 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from polecat.cad.dfm_validator import DFMValidationReport
+from polecat.cad.generator import CADAssemblyResult
+from polecat.config import EngineState
+from polecat.fea.thermal_coupling import ThermalCouplingResult
+from polecat.fea.topology_opt import BESOTopologySolution
+from polecat.gui.campaign_panel import PolecatCampaignMonitorPanel
+from polecat.gui.causal_inspector_panel import PolecatCausalInspectorPanel
+from polecat.gui.cold_flow_panel import PolecatColdFlowRedlinePanel
+from polecat.gui.stability_panel import PolecatStabilityCampbellPanel
 from polecat.learning.retroactive_engine import get_pareto_champions
 from polecat.memory.design_store import (
     DesignRunRecord,
     list_design_runs,
     resolve_memory_db_path,
 )
+from polecat.reasoning.causal_engine import CausalAnalysisBundle
+from polecat.solvers.combustion_stability import CombustionStabilityReport
 
 __all__ = [
     "PolecatTelemetryTabs",
@@ -46,9 +57,9 @@ class PolecatTelemetryTabs(QTabWidget):
         super().__init__(parent)
         self._memory_db_path = resolve_memory_db_path(memory_db_path)
 
-        # Configure pyqtgraph dark theme
-        pg.setConfigOption("background", "#0B0F19")
-        pg.setConfigOption("foreground", "#E2E8F0")
+        # Configure pyqtgraph pure-black obsidian theme
+        pg.setConfigOption("background", "#000000")
+        pg.setConfigOption("foreground", "#F5F5F5")
         pg.setConfigOptions(antialias=True)
 
         # 1. Ballistics Plot Tab (Pc(t) [bar], Thrust(t) [N], Kn(t))
@@ -56,31 +67,32 @@ class PolecatTelemetryTabs(QTabWidget):
         bal_layout = QVBoxLayout(self._ballistics_tab)
         bal_layout.setContentsMargins(6, 6, 6, 6)
         self._plot_widget = pg.PlotWidget(title="1D Internal Ballistics: Pc(t), F(t), & Kn(t)")
+        self._plot_widget.setBackground("#000000")
         self._plot_widget.setLabel("bottom", "Time t", units="s")
         self._plot_widget.setLabel("left", "Thrust F [N] / Kn [-]")
-        self._plot_widget.showGrid(x=True, y=True, alpha=0.25)
+        self._plot_widget.showGrid(x=True, y=True, alpha=0.22)
         self._plot_widget.addLegend()
 
         # Right-hand ViewBox for chamber pressure Pc(t) [bar]
         self._pc_viewbox = pg.ViewBox()
         plot_item = self._plot_widget.getPlotItem()
         plot_item.showAxis("right")
-        plot_item.getAxis("right").setLabel("Chamber Pressure Pc [bar]", color="#38BDF8")
+        plot_item.getAxis("right").setLabel("Chamber Pressure Pc [bar]", color="#FFFFFF")
         plot_item.scene().addItem(self._pc_viewbox)
         plot_item.getAxis("right").linkToView(self._pc_viewbox)
         self._pc_viewbox.setXLink(plot_item)
         plot_item.vb.sigResized.connect(self._sync_dual_axis_views)
 
         self._thrust_curve = self._plot_widget.plot(
-            pen=pg.mkPen("#F97316", width=2.4),
+            pen=pg.mkPen("#E11D48", width=2.4),
             name="Thrust F(t) [N]",
         )
         self._kn_curve = self._plot_widget.plot(
-            pen=pg.mkPen("#A855F7", width=1.8, style=Qt.PenStyle.DashLine),
+            pen=pg.mkPen("#F59E0B", width=1.8, style=Qt.PenStyle.DashLine),
             name="Kn(t) [-]",
         )
         self._pc_curve = pg.PlotCurveItem(
-            pen=pg.mkPen("#38BDF8", width=2.4),
+            pen=pg.mkPen("#FFFFFF", width=2.2),
             name="Pc(t) [bar]",
         )
         self._pc_viewbox.addItem(self._pc_curve)
@@ -120,7 +132,58 @@ class PolecatTelemetryTabs(QTabWidget):
         mem_layout.addWidget(self._memory_table)
         self.addTab(self._memory_tab, "Pareto & Retroactive Memory")
 
+        # 4. Cold-Flow & Redline Export Tab
+        self.cold_flow_panel = PolecatColdFlowRedlinePanel(
+            memory_db_path=self._memory_db_path,
+            parent=self,
+        )
+        self.addTab(self.cold_flow_panel, "Cold-Flow & Redline Export")
+
+        # 5. Campbell / Acoustic Stability Map Tab
+        self.stability_panel = PolecatStabilityCampbellPanel(parent=self)
+        self.addTab(self.stability_panel, "Acoustic & Campbell Map")
+
+        # 6. Workstation Trade-Study Campaign Monitor Tab (Stage 22)
+        self.campaign_panel = PolecatCampaignMonitorPanel(
+            memory_db_path=self._memory_db_path,
+            parent=self,
+        )
+        self.addTab(self.campaign_panel, "Trade-Study Campaign")
+
+        # 7. Engineering Rationale & Causal Inspector Tab (Stage 25)
+        self.causal_inspector_panel = PolecatCausalInspectorPanel(
+            memory_db_path=self._memory_db_path,
+            parent=self,
+        )
+        self.addTab(self.causal_inspector_panel, "Engineering Rationale & Causal Inspector")
+
         self.refresh_memory_table()
+
+    def update_causal_inspector(
+        self,
+        bundle: CausalAnalysisBundle,
+        *,
+        state: EngineState | None = None,
+        cad_result: CADAssemblyResult | None = None,
+        thermal_result: ThermalCouplingResult | None = None,
+        dfm_report: DFMValidationReport | None = None,
+        topology: BESOTopologySolution | None = None,
+        run_id: str | None = None,
+    ) -> None:
+        """Update the Stage 25 Engineering Rationale & Causal Inspector tab."""
+        self.causal_inspector_panel.update_causal_analysis(
+            bundle,
+            state=state,
+            cad_result=cad_result,
+            thermal_result=thermal_result,
+            dfm_report=dfm_report,
+            topology=topology,
+            run_id=run_id,
+        )
+
+    def update_combustion_stability(self, report: CombustionStabilityReport) -> None:
+        """Update the Stage 20 Campbell / Acoustic Stability Map telemetry tab."""
+        self.stability_panel.update_stability_report(report)
 
     def _sync_dual_axis_views(self) -> None:
         plot_item = self._plot_widget.getPlotItem()
@@ -157,6 +220,7 @@ class PolecatTelemetryTabs(QTabWidget):
         dfm_profile: str,
         dfm_passed: bool,
         dfm_checks: tuple[tuple[str, str, str, bool], ...] = (),
+        topology_rows: tuple[tuple[str, str, str, bool], ...] = (),
     ) -> None:
         """Populate the structured DFM & Safety Audit pass/fail table."""
         rows: list[tuple[str, str, str, bool]] = [
@@ -190,6 +254,7 @@ class PolecatTelemetryTabs(QTabWidget):
                 "0 Violations",
                 dfm_passed,
             ),
+            *topology_rows,
             *dfm_checks,
         ]
 

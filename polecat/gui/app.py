@@ -9,6 +9,7 @@ os.environ["MPLBACKEND"] = "Agg"
 
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 import matplotlib
 
@@ -18,6 +19,7 @@ matplotlib.use("Agg")
 with contextlib.suppress(ImportError):
     import FreeCAD  # type: ignore[import-not-found]  # noqa: F401
 
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from polecat.gui.main_window import PolecatMainWindow
@@ -42,15 +44,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Launch the Polecat Works native desktop workstation."""
     configure_qt_platform()
     qt_args = list(argv) if argv is not None else sys.argv
-    app = QApplication.instance() or QApplication(qt_args)
+    existing_app = QApplication.instance()
+    app = existing_app if isinstance(existing_app, QApplication) else QApplication(qt_args)
     app.setApplicationName("Polecat Works")
     app.setOrganizationName("Polecat Works")
+    app.setDesktopFileName("polecat-works")
+    icon_path = Path(__file__).resolve().parent.parent.parent / "assets" / "polecat_icon.png"
+    if icon_path.is_file():
+        app.setWindowIcon(QIcon(str(icon_path)))
 
     win = PolecatMainWindow()
     win.show()
     if "--smoke-test" in qt_args:
         app.processEvents()
         win.close()
+        app.processEvents()
         return 0
     return int(app.exec())
 

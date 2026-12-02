@@ -972,6 +972,14 @@ class TopologyDesignSpaceSpec:
     nozzle_outer_envelope_radius_m: float
     nozzle_shell_keep_out_thickness_m: float
 
+    # Zone 3: Aft retaining collar & thrust-stand lug brackets [m, rad]
+    aft_collar_z_min_m: float = 0.0
+    aft_collar_z_max_m: float = 0.0
+    aft_collar_inner_radius_m: float = 0.0
+    aft_collar_outer_radius_m: float = 0.0
+    aft_collar_seal_keep_out_thickness_m: float = 0.0
+    aft_lug_keep_out_half_angle_rad: float = 0.17453292519943295
+
     @property
     def symmetry_sectors(self) -> int:
         return self.bolt_pattern.bolt_count
@@ -1018,11 +1026,39 @@ class TopologyDesignSpaceSpec:
             return "non_design"
         return "design"
 
+    def classify_aft_collar_point(self, x_m: float, y_m: float, z_m: float) -> ZoneClassification:
+        """Classify a 3D point in the aft retaining collar & thrust-stand lug envelope."""
+        if self.aft_collar_outer_radius_m <= self.aft_collar_inner_radius_m:
+            return "void"
+        r = math.hypot(x_m, y_m)
+        if (
+            z_m < self.aft_collar_z_min_m
+            or z_m > self.aft_collar_z_max_m
+            or r < self.aft_collar_inner_radius_m
+            or r > self.aft_collar_outer_radius_m
+        ):
+            return "void"
+        # Preserve pressure-containment / O-ring groove collar inner band
+        if r <= self.aft_collar_inner_radius_m + self.aft_collar_seal_keep_out_thickness_m:
+            return "non_design"
+        # Preserve cyclic thrust-stand lug mounting pads along bolt-sector directions
+        theta = math.atan2(y_m, x_m)
+        sector_angle = (2.0 * math.pi) / self.symmetry_sectors
+        nearest_sector = round(theta / sector_angle) * sector_angle
+        dtheta = abs(((theta - nearest_sector) + math.pi) % (2.0 * math.pi) - math.pi)
+        lug_face_z = self.aft_collar_z_min_m + 0.35 * (
+            self.aft_collar_z_max_m - self.aft_collar_z_min_m
+        )
+        if dtheta <= self.aft_lug_keep_out_half_angle_rad and z_m <= lug_face_z:
+            return "non_design"
+        return "design"
+
     def is_in_keep_out_zone(self, x_m: float, y_m: float, z_m: float) -> bool:
         """Return ``True`` if ``(x_m, y_m, z_m)`` lies in any non-design keep-out zone."""
         return (
             self.classify_bulkhead_point(x_m, y_m, z_m) == "non_design"
             or self.classify_nozzle_rib_point(x_m, y_m, z_m) == "non_design"
+            or self.classify_aft_collar_point(x_m, y_m, z_m) == "non_design"
         )
 
     def is_in_design_space(self, x_m: float, y_m: float, z_m: float) -> bool:
@@ -1030,6 +1066,7 @@ class TopologyDesignSpaceSpec:
         return (
             self.classify_bulkhead_point(x_m, y_m, z_m) == "design"
             or self.classify_nozzle_rib_point(x_m, y_m, z_m) == "design"
+            or self.classify_aft_collar_point(x_m, y_m, z_m) == "design"
         )
 
 
@@ -1065,6 +1102,13 @@ def derive_topology_design_space(
     )
     noz_shell_keep_out_t = max(2.0e-3, 0.25 * (noz_outer_r - noz_inner_r))
 
+    # Zone 3: Aft retaining collar & thrust-stand lug brackets
+    z_aft_min = max(0.0, spec.casing_length_m - spec.aft_ring_zone_length_m)
+    z_aft_max = spec.casing_length_m
+    aft_inner_r = r_out
+    aft_outer_r = r_out + max(6.0e-3, 0.22 * r_out)
+    aft_seal_keep_out_t = max(2.0e-3, 0.28 * (aft_outer_r - aft_inner_r))
+
     return TopologyDesignSpaceSpec(
         flange_outer_radius_m=r_out,
         flange_z_min_m=z_flange_min,
@@ -1083,6 +1127,12 @@ def derive_topology_design_space(
         nozzle_inner_shell_radius_m=noz_inner_r,
         nozzle_outer_envelope_radius_m=noz_outer_r,
         nozzle_shell_keep_out_thickness_m=noz_shell_keep_out_t,
+        aft_collar_z_min_m=z_aft_min,
+        aft_collar_z_max_m=z_aft_max,
+        aft_collar_inner_radius_m=aft_inner_r,
+        aft_collar_outer_radius_m=aft_outer_r,
+        aft_collar_seal_keep_out_thickness_m=aft_seal_keep_out_t,
+        aft_lug_keep_out_half_angle_rad=math.radians(10.0),
     )
 
 

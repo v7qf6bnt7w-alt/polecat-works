@@ -77,6 +77,7 @@ __all__ = [
     "FEAOptimizationResult",
     "FEASolverResult",
     "FEAStatus",
+    "evaluate_empirical_structural_margin",
     "find_ccx_binary",
     "get_fea_optimization_logs",
     "mesh_structural_assembly",
@@ -866,6 +867,9 @@ def run_calculix_fea(
     r_inner_m: float | None = None,
     wall_thickness_m: float | None = None,
     max_Pc_Pa: float | None = None,
+    empirical_kt_multiplier: float | None = None,
+    use_empirical_laws: bool = True,
+    memory_db_path: str | os.PathLike[str] | None = None,
 ) -> FEASolverResult:
     """Execute ``ccx`` on ``mesh.inp_path`` via :mod:`subprocess` and parse results.
 
@@ -910,6 +914,17 @@ def run_calculix_fea(
     eff_pc = max_Pc_Pa if max_Pc_Pa is not None else mesh.max_Pc_Pa
     if eff_r_in > 0.0 and eff_pc > 0.0:
         nominal_stress_Pa = (eff_pc * eff_r_in) / max(1.0e-9, eff_t_wall)
+        kt_emp = 1.0
+        if empirical_kt_multiplier is not None:
+            kt_emp = max(1.0, float(empirical_kt_multiplier))
+        elif use_empirical_laws:
+            from polecat.reasoning.empirical_law_learner import load_active_empirical_laws
+
+            laws = load_active_empirical_laws(memory_db_path)
+            if laws is not None and laws.stress_concentration is not None:
+                kt_emp = laws.predict_stress_concentration_kt(1.5e-3, 0.40e-3, eff_t_wall)
+        if kt_emp > 1.0:
+            s_vm_max = max(s_vm_max, kt_emp * nominal_stress_Pa)
         stress_ratio = s_vm_max / max(1.0, nominal_stress_Pa)
     else:
         nominal_stress_Pa = s_vm_max
@@ -948,6 +963,9 @@ def verify_structure_fea(
     mesh_size_from_curvature: int = 18,
     mesh_size_min_mm: float = 2.0,
     mesh_size_max_mm: float = 12.0,
+    empirical_kt_multiplier: float | None = None,
+    use_empirical_laws: bool = True,
+    memory_db_path: str | os.PathLike[str] | None = None,
     db_path: str | os.PathLike[str] | None = None,
 ) -> tuple[CADAssemblyResult, FEAMeshResult, FEASolverResult]:
     """Run a single headless CAD -> Gmsh C3D10 -> CalculiX verification pass."""
@@ -991,6 +1009,9 @@ def verify_structure_fea(
         r_inner_m=0.5 * state.casing.inner_diameter_m,
         wall_thickness_m=state.casing.wall_thickness_m,
         max_Pc_Pa=state.ballistics.max_chamber_pressure_Pa,
+        empirical_kt_multiplier=empirical_kt_multiplier,
+        use_empirical_laws=use_empirical_laws,
+        memory_db_path=memory_db_path,
     )
     return cad, mesh, fea
 
@@ -1150,6 +1171,9 @@ def optimize_wall_thickness(
     mesh_size_min_mm: float = 2.0,
     mesh_size_max_mm: float = 12.0,
     run_id: str | None = None,
+    empirical_kt_multiplier: float | None = None,
+    use_empirical_laws: bool = True,
+    memory_db_path: str | os.PathLike[str] | None = None,
     db_path: str | os.PathLike[str] | None = None,
 ) -> FEAOptimizationResult:
     """Closed-loop 3D FEA structural verification and wall-thickness auto-redesign.
@@ -1224,6 +1248,9 @@ def optimize_wall_thickness(
             r_inner_m=r_in,
             wall_thickness_m=t_wall,
             max_Pc_Pa=current_state.ballistics.max_chamber_pressure_Pa,
+            empirical_kt_multiplier=empirical_kt_multiplier,
+            use_empirical_laws=use_empirical_laws,
+            memory_db_path=memory_db_path,
         )
 
         record = FEAIterationRecord(
@@ -1301,3 +1328,63 @@ def optimize_wall_thickness(
         fea=last_fea,
         history=tuple(history),
     )
+
+
+def evaluate_empirical_structural_margin(
+    engine_state: EngineState | Ballistics1DSolution | DesignRequirements,
+    *,
+    wall_temperature_K: float = DEFAULT_CASING_WALL_TEMP_K,
+    groove_depth_m: float = 1.5e-3,
+    groove_fillet_m: float = 0.40e-3,
+    use_empirical_laws: bool = True,
+    memory_db_path: str | os.PathLike[str] | None = None,
+    db_path: str | os.PathLike[str] | None = None,
+) -> dict[str, float]:
+    """Evaluate analytical casing margin including active Stage 24 symbolic ``K_t`` law."""
+    if isinstance(engine_state, Ballistics1DSolution):
+        state = engine_state.state
+    elif isinstance(engine_state, DesignRequirements):
+        state = solve_ballistics_1d(
+            engine_state,
+            use_empirical_laws=use_empirical_laws,
+            memory_db_path=memory_db_path,
+            db_path=db_path,
+        ).state
+    else:
+        state = engine_state
+        if state.casing is None or state.ballistics is None:
+            state = solve_ballistics_1d(
+                state,
+                use_empirical_laws=use_empirical_laws,
+                memory_db_path=memory_db_path,
+                db_path=db_path,
+            ).state
+
+    assert state.casing is not None
+    assert state.ballistics is not None
+    req = state.requirements
+    mat_props = get_material_props(req.casing_material_id, wall_temperature_K, db_path=db_path)
+
+    r_in = 0.5 * state.casing.inner_diameter_m
+    t_wall = state.casing.wall_thickness_m
+    p_max = state.ballistics.max_chamber_pressure_Pa
+    nominal_hoop = (p_max * r_in) / max(1.0e-9, t_wall)
+
+    kt_emp = 1.0
+    if use_empirical_laws:
+        from polecat.reasoning.empirical_law_learner import load_active_empirical_laws
+
+        laws = load_active_empirical_laws(memory_db_path)
+        if laws is not None and laws.stress_concentration is not None:
+            kt_emp = laws.predict_stress_concentration_kt(groove_depth_m, groove_fillet_m, t_wall)
+
+    s_vm_eff = kt_emp * nominal_hoop
+    allowable = mat_props.yield_strength_Pa / req.safety_factor
+    margin = (allowable / max(1.0, s_vm_eff)) - 1.0
+    return {
+        "nominal_hoop_stress_Pa": float(nominal_hoop),
+        "stress_concentration_kt": float(kt_emp),
+        "effective_stress_Pa": float(s_vm_eff),
+        "allowable_stress_Pa": float(allowable),
+        "margin_of_safety": float(margin),
+    }

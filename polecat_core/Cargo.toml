@@ -1,0 +1,16 @@
+[package]
+name = "polecat_core"
+version = "0.1.1"
+edition = "2024"
+description = "Compiled PyO3 + Rayon deterministic physics kernels and lock-free DAQ parser for Polecat Works"
+
+[lib]
+name = "polecat_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+glam = "0.34.3"
+pyo3 = { version = "0.30.1", features = ["extension-module"] }
+rayon = "1.12.0"
+rustc-hash = "2.1.3"
+serde = { version = "1.0", features = ["derive"] }

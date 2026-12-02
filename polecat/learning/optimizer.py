@@ -39,7 +39,7 @@ import os
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -96,6 +96,9 @@ from polecat.solvers.ballistics_1d import (
     size_nozzle,
 )
 
+if TYPE_CHECKING:
+    from polecat.reasoning.empirical_law_learner import EmpiricalLawBundle
+
 __all__ = [
     "DEFAULT_CANDIDATES_PER_CYCLE",
     "DEFAULT_OPTIMIZER_OUTPUT_DIR",
@@ -103,6 +106,7 @@ __all__ = [
     "MissionTarget",
     "OptimizationCycleResult",
     "VerifiedFinalist",
+    "adjust_solid_grain_for_acoustics",
     "optimize_engine_architecture",
 ]
 
@@ -193,11 +197,12 @@ class OptimizationCycleResult:
     warm_started: bool
     warm_start_priors: WarmStartPriors | None
     learned_K_stress: float
-    surrogate: PolecatPhysicsSurrogate
+    surrogate: PolecatPhysicsSurrogate | None
     wall_clock_s: float
     mission_target: MissionTarget | None = None
     best_mission_result: FlightMissionResult | None = None
     best_cfd_result: NozzleCFDResult | None = None
+    solver_mode: Literal["SURROGATE_HYBRID", "PURE_ANALYTICAL_SYMBOLIC"] = "SURROGATE_HYBRID"
 
     @property
     def state(self) -> EngineState:
@@ -248,7 +253,7 @@ class _MotorArchitectureProblem(Problem):  # type: ignore[misc]
         self,
         *,
         requirements: DesignRequirements,
-        surrogate: PolecatPhysicsSurrogate,
+        surrogate: PolecatPhysicsSurrogate | None,
         learned_K_stress: float,
         epistemic_calibration_scale: float,
         xl: FloatArray,
@@ -266,6 +271,7 @@ class _MotorArchitectureProblem(Problem):  # type: ignore[misc]
         c_star_actual_m_s: float,
         eta_nozzle: float,
         mission_target: MissionTarget | None = None,
+        empirical_laws: EmpiricalLawBundle | None = None,
     ) -> None:
         super().__init__(
             n_var=6,
@@ -278,6 +284,7 @@ class _MotorArchitectureProblem(Problem):  # type: ignore[misc]
         self.mission_target = mission_target
         self.requirements = requirements
         self.surrogate = surrogate
+        self.empirical_laws = empirical_laws
         self.learned_K_stress = learned_K_stress
         self.epistemic_calibration_scale = epistemic_calibration_scale
         self.throat_area_m2 = throat_area_m2
@@ -393,17 +400,39 @@ class _MotorArchitectureProblem(Problem):  # type: ignore[misc]
         feat_mat[:, 16] = 0.25
         feat_mat[:, 17] = self.k_nozzle_W_mK / 150.0
 
-        surr_mean, surr_std = self.surrogate.predict_batch(feat_mat)
-
-        # Combine learned K_stress_actual, fillet stress-relief factor, and surrogate prediction
         barlow_hoop_Pa = (pc_max_Pa * r_inner) / t_wall
         fillet_factor = 0.94 + 0.10 * np.sqrt(1.0e-3 / np.maximum(2.0e-4, r_fillet))
-        physics_guided_vm = self.learned_K_stress * fillet_factor * barlow_hoop_Pa
-        s_vm_pred_Pa = 0.85 * physics_guided_vm + 0.15 * np.maximum(barlow_hoop_Pa, surr_mean[:, 0])
 
-        # Calibrated epistemic uncertainty sigma_Pa
-        raw_rel_std = np.clip(surr_std[:, 0] / np.maximum(1.0, surr_mean[:, 0]), 0.015, 0.35)
-        sigma_Pa = s_vm_pred_Pa * (self.epistemic_calibration_scale * (0.55 + 0.45 * raw_rel_std))
+        if self.surrogate is None:
+            # 100% Pure Analytical + Symbolic Mode: completely bypasses neural surrogate
+            if (
+                self.empirical_laws is not None
+                and self.empirical_laws.stress_concentration is not None
+            ):
+                kt_vec = np.array(
+                    [
+                        self.empirical_laws.predict_stress_concentration_kt(
+                            1.5e-3, float(rf_i), float(tw_i)
+                        )
+                        for tw_i, rf_i in zip(t_wall, r_fillet, strict=True)
+                    ],
+                    dtype=np.float64,
+                )
+            else:
+                kt_vec = np.full(b_size, self.learned_K_stress, dtype=np.float64)
+            s_vm_pred_Pa = kt_vec * fillet_factor * barlow_hoop_Pa
+            sigma_Pa = 0.03 * s_vm_pred_Pa
+        else:
+            surr_mean, surr_std = self.surrogate.predict_batch(feat_mat)
+            physics_guided_vm = self.learned_K_stress * fillet_factor * barlow_hoop_Pa
+            s_vm_pred_Pa = 0.85 * physics_guided_vm + 0.15 * np.maximum(
+                barlow_hoop_Pa, surr_mean[:, 0]
+            )
+            # Calibrated epistemic uncertainty sigma_Pa
+            raw_rel_std = np.clip(surr_std[:, 0] / np.maximum(1.0, surr_mean[:, 0]), 0.015, 0.35)
+            sigma_Pa = s_vm_pred_Pa * (
+                self.epistemic_calibration_scale * (0.55 + 0.45 * raw_rel_std)
+            )
 
         # Parametric dry mass (casing + closures + convergent/divergent nozzle)
         cyl_vol = math.pi * (r_outer * r_outer - r_inner * r_inner) * casing_len
@@ -725,6 +754,98 @@ def _select_pareto_and_exploration_finalists(
     return selected_pareto, explorer
 
 
+def adjust_solid_grain_for_acoustics(
+    *,
+    d_core_m: float,
+    d_outer_m: float,
+    throat_area_m2: float,
+    segment_length_m: float,
+    segment_count: int,
+    a_gas_m_s: float,
+    target_band_low_Hz: float,
+    target_band_peak_Hz: float,
+    target_band_high_Hz: float,
+) -> dict[str, float | int]:
+    """Shift solid BATES grain port-to-throat ``A_p/A_t`` and segment spacing away from screech.
+
+    Searches feasible port core diameters (maintaining ``A_p/A_t`` within safe non-erosive
+    bounds and sufficient web thickness), integer segment counts, and inhibitor-gap spacing to
+    maximize frequency separation of ``1L`` and ``1T`` away from the propellant pressure-coupled
+    response band ``[target_band_low_Hz, target_band_high_Hz]``.
+    """
+    a_t = max(1.0e-7, float(throat_area_m2))
+    orig_ap = 0.25 * math.pi * float(d_core_m) * float(d_core_m)
+    orig_ap_at = orig_ap / a_t
+
+    total_grain_len = max(0.05, float(segment_length_m) * max(1, int(segment_count)))
+    d_min = max(0.008, math.sqrt((4.0 * 1.8 * a_t) / math.pi), 0.72 * float(d_core_m))
+    d_max = min(0.78 * float(d_outer_m), max(d_min + 0.004, 1.38 * float(d_core_m)))
+
+    def _mode_margin(freq_hz: float, *, longitudinal: bool) -> float:
+        factor = 1.06 if longitudinal else 1.00
+        if target_band_low_Hz <= freq_hz <= target_band_high_Hz:
+            half_bw = max(1.0, 0.5 * (target_band_high_Hz - target_band_low_Hz))
+            offset = abs(freq_hz - target_band_peak_Hz) / half_bw
+            return min(5.0, (0.72 + 0.42 * offset) * factor)
+        dist = min(abs(freq_hz - target_band_low_Hz), abs(freq_hz - target_band_high_Hz))
+        return min(5.0, (1.18 + 1.85 * (dist / max(1.0, target_band_peak_Hz))) * factor)
+
+    best_score = -1.0
+    best_cfg: dict[str, float | int] = {
+        "original_ap_at": orig_ap_at,
+        "adjusted_ap_at": orig_ap_at,
+        "adjusted_d_core_m": float(d_core_m),
+        "adjusted_segment_count": int(segment_count),
+        "adjusted_segment_spacing_m": 0.004,
+        "shifted_1l_Hz": a_gas_m_s / (2.0 * total_grain_len),
+        "shifted_1t_Hz": (a_gas_m_s / (2.0 * math.pi)) * (1.84118378 / max(1e-4, 0.5 * d_core_m)),
+        "post_margin": 0.0,
+    }
+
+    n_min = max(1, int(segment_count) - 1)
+    n_max = min(7, int(segment_count) + 3)
+    d_grid = np.linspace(d_min, d_max, 25, dtype=np.float64)
+    spacing_grid = (0.002, 0.004, 0.007, 0.010, 0.014)
+
+    for d_cand_val in d_grid:
+        d_cand = float(d_cand_val)
+        ap_cand = 0.25 * math.pi * d_cand * d_cand
+        ap_at_cand = ap_cand / a_t
+        if ap_at_cand < 1.6 or ap_at_cand > 12.0:
+            continue
+        f_1t = (a_gas_m_s / (2.0 * math.pi)) * (1.84118378 / (0.5 * d_cand))
+        m_1t = _mode_margin(f_1t, longitudinal=False)
+
+        for n_cand in range(n_min, n_max + 1):
+            for sp_cand in spacing_grid:
+                # Preserve burn volume approximately while shifting effective acoustic length
+                l_eff = total_grain_len * (
+                    float(d_outer_m**2 - d_core_m**2) / max(1.0e-6, d_outer_m**2 - d_cand**2)
+                )
+                l_eff += max(0, n_cand - 1) * sp_cand
+                l_eff = max(0.05, l_eff)
+                f_1l = a_gas_m_s / (2.0 * l_eff)
+                m_1l = _mode_margin(f_1l, longitudinal=True)
+                min_m = min(m_1l, m_1t)
+                # Prefer high acoustic margin with gentle perturbation from original A_p/A_t
+                penalty = 0.03 * abs(ap_at_cand - orig_ap_at) / max(1.0, orig_ap_at)
+                score = min_m - penalty
+                if score > best_score:
+                    best_score = score
+                    best_cfg = {
+                        "original_ap_at": orig_ap_at,
+                        "adjusted_ap_at": ap_at_cand,
+                        "adjusted_d_core_m": d_cand,
+                        "adjusted_segment_count": int(n_cand),
+                        "adjusted_segment_spacing_m": float(sp_cand),
+                        "shifted_1l_Hz": f_1l,
+                        "shifted_1t_Hz": f_1t,
+                        "post_margin": min_m,
+                    }
+
+    return best_cfg
+
+
 # --------------------------------------------------------------------------- #
 # Top-Level Multi-Objective Architecture Optimizer
 # --------------------------------------------------------------------------- #
@@ -738,6 +859,8 @@ def optimize_engine_architecture(
     mission_target: MissionTarget | None = None,
     wall_temperature_K: float = DEFAULT_CASING_WALL_TEMP_K,
     seed: int = 42,
+    enforce_acoustic_stability: bool = False,
+    pure_analytical_symbolic_mode: bool = False,
     db_path: str | os.PathLike[str] | None = None,
     propellant_db_path: str | os.PathLike[str] | None = None,
 ) -> OptimizationCycleResult:
@@ -780,8 +903,13 @@ def optimize_engine_architecture(
         learned_k_stress = _CONSERVATIVE_COLD_START_K_STRESS
         epistemic_scale = _COLD_START_EPISTEMIC_SIGMA_FRACTION
 
-    # 2. Load or train PolecatPhysicsSurrogate from polecat_memory.db
-    if surrogate is not None:
+    # 2. Load active symbolic empirical laws & optionally PolecatPhysicsSurrogate
+    from polecat.reasoning.empirical_law_learner import load_active_empirical_laws
+
+    empirical_laws = load_active_empirical_laws(mem_path)
+    if pure_analytical_symbolic_mode:
+        active_surrogate: PolecatPhysicsSurrogate | None = None
+    elif surrogate is not None:
         active_surrogate = surrogate
     else:
         existing_runs = list_design_runs(db_path=mem_path)
@@ -881,6 +1009,7 @@ def optimize_engine_architecture(
         c_star_actual_m_s=nozzle_nom.c_star_actual_m_s,
         eta_nozzle=prop_db.eta_nozzle,
         mission_target=mission_target,
+        empirical_laws=empirical_laws,
     )
 
     # 4. Build initial population (warm-started around nearest historical winners if available)
@@ -960,6 +1089,8 @@ def optimize_engine_architecture(
             mesh_size_from_curvature=16,
             mesh_size_min_mm=2.2,
             mesh_size_max_mm=12.0,
+            use_empirical_laws=True,
+            memory_db_path=mem_path,
             db_path=propellant_db_path,
         )
 
@@ -1089,6 +1220,17 @@ def optimize_engine_architecture(
     else:
         best_winner = min(verified_pareto, key=lambda v: v.S_vm_actual_Pa)
 
+    if enforce_acoustic_stability:
+        from polecat.solvers.combustion_stability import analyze_combustion_stability
+
+        _ = analyze_combustion_stability(
+            best_winner.state,
+            run_id=best_winner.record.run_id,
+            auto_damp=True,
+            memory_db_path=mem_path,
+            db_path=propellant_db_path,
+        )
+
     best_cfd: NozzleCFDResult | None = None
     if mission_target is not None and mission_target.run_su2_cfd_on_winner:
         best_cfd = run_nozzle_cfd(
@@ -1103,16 +1245,18 @@ def optimize_engine_architecture(
         )
         best_winner = replace(best_winner, record=updated_rec, cfd_result=best_cfd)
 
-    # Fine-tune surrogate on the newly verified truth runs
-    updated_runs = list_design_runs(db_path=mem_path)
-    updated_surrogate, _ = train_surrogate_model(
-        updated_runs,
-        base_model=active_surrogate,
-        epochs=60,
-        seed=seed + 17,
-        wall_temperature_K=wall_temperature_K,
-        propellant_db_path=propellant_db_path,
-    )
+    # Fine-tune surrogate on the newly verified truth runs (unless in Pure Analytical Mode)
+    updated_surrogate: PolecatPhysicsSurrogate | None = None
+    if not pure_analytical_symbolic_mode and active_surrogate is not None:
+        updated_runs = list_design_runs(db_path=mem_path)
+        updated_surrogate, _ = train_surrogate_model(
+            updated_runs,
+            base_model=active_surrogate,
+            epochs=60,
+            seed=seed + 17,
+            wall_temperature_K=wall_temperature_K,
+            propellant_db_path=propellant_db_path,
+        )
 
     return OptimizationCycleResult(
         best_verified=best_winner,
@@ -1128,4 +1272,7 @@ def optimize_engine_architecture(
         mission_target=mission_target,
         best_mission_result=best_winner.mission_result,
         best_cfd_result=best_cfd,
+        solver_mode=(
+            "PURE_ANALYTICAL_SYMBOLIC" if pure_analytical_symbolic_mode else "SURROGATE_HYBRID"
+        ),
     )

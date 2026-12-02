@@ -44,12 +44,15 @@ FloatArray = npt.NDArray[np.float64]
 UInt8Array = npt.NDArray[np.uint8]
 type ColorMode = Literal["assembly", "von_mises_pa", "temp_k"]
 
-#: Distinct engineering metallic/graphite RGBA palette (0..255) for assembly parts.
+
+#: Distinct engineering metallic/graphite RGBA palette (0..255) for assembly parts (v0.1.1).
 PART_RGBA_PALETTE: Final[dict[str, tuple[int, int, int, int]]] = {
-    "casing": (56, 189, 248, 255),  # anodized cyan-aluminum
-    "nozzle": (249, 115, 22, 255),  # high-temp graphite orange-amber
-    "forward_bulkhead": (168, 85, 247, 255),  # structural violet alloy
-    "aft_ring": (34, 197, 94, 255),  # locking emerald steel
+    "casing": (142, 149, 158, 255),  # brushed titanium gray #8E959E
+    "liner": (217, 119, 6, 255),  # warm amber #D97706
+    "grain": (220, 38, 38, 255),  # crimson-orange #DC2626
+    "nozzle": (55, 65, 81, 255),  # dark graphite #374151
+    "forward_bulkhead": (203, 213, 225, 255),  # silver-steel #CBD5E1
+    "aft_ring": (203, 213, 225, 255),  # silver-steel #CBD5E1
 }
 
 _MM_TO_M: Final[float] = 1.0e-3
@@ -484,6 +487,29 @@ def export_cad_and_fea_glb(
         temp_field,
         combined_part_ids,
     )
+
+    # Export internal Thermal Liner & segmented Propellant Grain STLs for 6-part X-Ray inspection
+    from polecat.cad.export_bundle import build_internal_liner_and_grain_solids
+
+    liner_solid, grain_compound = build_internal_liner_and_grain_solids(cad)
+    for internal_key, internal_shape in (
+        ("liner", liner_solid),
+        ("grain", grain_compound),
+    ):
+        raw_v, raw_f = internal_shape.tessellate(tolerance=0.15, angular_tolerance=0.15)
+        if raw_v and raw_f:
+            v_m = np.array(
+                [
+                    [float(pt.X) * _MM_TO_M, float(pt.Y) * _MM_TO_M, float(pt.Z) * _MM_TO_M]
+                    for pt in raw_v
+                ],
+                dtype=np.float64,
+            )
+            f_arr = np.asarray(raw_f, dtype=np.int64)
+            t_internal = trimesh.Trimesh(vertices=v_m, faces=f_arr, process=False)
+            internal_stl = out_dir / f"{internal_key}.stl"
+            t_internal.export(internal_stl, file_type="stl")
+            stl_paths[internal_key] = internal_stl
 
     return ExportedMeshBundle(
         glb_path=main_glb,

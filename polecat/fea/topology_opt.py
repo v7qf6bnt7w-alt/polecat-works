@@ -62,6 +62,7 @@ __all__ = [
     "DEFAULT_TOPOLOGY_OUTPUT_DIR",
     "BESOIterationMetrics",
     "BESOTopologySolution",
+    "ZoneTopologySummary",
     "export_smoothed_stl",
     "parse_calculix_ener",
     "run_topology_optimization",
@@ -94,6 +95,18 @@ class BESOIterationMetrics:
 
 
 @dataclass(frozen=True, slots=True)
+class ZoneTopologySummary:
+    """Mass and element retention breakdown for a single structural BESO zone (SI units)."""
+
+    zone_name: str
+    initial_mass_kg: float
+    optimized_mass_kg: float
+    mass_saved_pct: float
+    keep_out_elements: int
+    design_elements: int
+
+
+@dataclass(frozen=True, slots=True)
 class BESOTopologySolution:
     """Complete result of the CalculiX BESO topology optimization pipeline."""
 
@@ -116,10 +129,11 @@ class BESOTopologySolution:
     final_compliance_J: float
     achieved_volume_fraction: float
     filter_radius_m: float
+    zone_summaries: tuple[ZoneTopologySummary, ...] = ()
 
 
 # --------------------------------------------------------------------------- #
-# Structured cylindrical C3D8 mesh generation for bulkhead flange + nozzle ribs
+# Structured cylindrical C3D8 mesh generation for bulkhead, ribs & aft collar
 # --------------------------------------------------------------------------- #
 @dataclass(frozen=True, slots=True)
 class _StructuredHexMesh:
@@ -131,6 +145,7 @@ class _StructuredHexMesh:
     elem_centroids_m: FloatArray
     elem_volumes_m3: FloatArray
     is_design_element: BoolArray
+    domain_ids: npt.NDArray[np.int64]
     orbit_ids: npt.NDArray[np.int64]
     fixed_bolt_nodes: list[int]
     loaded_seal_nodes: list[int]
@@ -145,8 +160,10 @@ def _build_structured_beso_mesh(
     n_axial_flange: int = 4,
     n_radial_nozzle: int = 4,
     n_axial_nozzle: int = 3,
+    n_radial_aft: int = 4,
+    n_axial_aft: int = 3,
 ) -> _StructuredHexMesh:
-    """Build a structured C3D8 mesh of the forward flange and nozzle rib domains."""
+    """Build a structured C3D8 mesh of the bulkhead flange, nozzle ribs, and aft collar."""
     n_sectors = design_space.symmetry_sectors
     n_theta = n_sectors * n_theta_per_sector
     dtheta = (2.0 * math.pi) / n_theta
@@ -157,6 +174,7 @@ def _build_structured_beso_mesh(
     centroids_list: list[tuple[float, float, float]] = []
     volumes_list: list[float] = []
     is_design_list: list[bool] = []
+    domain_list: list[int] = []
     orbit_list: list[int] = []
 
     fixed_bolt_nodes: set[int] = set()
@@ -241,8 +259,10 @@ def _build_structured_beso_mesh(
                     sym_y = rc * math.sin(sym_theta)
                     if domain_id == 0:
                         zone = design_space.classify_bulkhead_point(sym_x, sym_y, zc)
-                    else:
+                    elif domain_id == 1:
                         zone = design_space.classify_nozzle_rib_point(sym_x, sym_y, zc)
+                    else:
+                        zone = design_space.classify_aft_collar_point(sym_x, sym_y, zc)
 
                     is_design = zone == "design"
 
@@ -265,6 +285,7 @@ def _build_structured_beso_mesh(
                     centroids_list.append((xc, yc, zc))
                     volumes_list.append(vol)
                     is_design_list.append(is_design)
+                    domain_list.append(domain_id)
                     orbit_list.append(orbit_id)
 
         next_orbit_base += nr * nz * (int(half_sector) + 1) + 10
@@ -291,6 +312,17 @@ def _build_structured_beso_mesh(
         nr=n_radial_nozzle,
         nz=n_axial_nozzle,
     )
+    h_aft = 0.0
+    if design_space.aft_collar_outer_radius_m > design_space.aft_collar_inner_radius_m:
+        h_aft = _add_cylindrical_block(
+            domain_id=2,
+            r_min=design_space.aft_collar_inner_radius_m,
+            r_max=design_space.aft_collar_outer_radius_m,
+            z_min=design_space.aft_collar_z_min_m,
+            z_max=design_space.aft_collar_z_max_m,
+            nr=n_radial_aft,
+            nz=n_axial_aft,
+        )
 
     return _StructuredHexMesh(
         node_coords_m=node_coords_m,
@@ -299,10 +331,11 @@ def _build_structured_beso_mesh(
         elem_centroids_m=np.asarray(centroids_list, dtype=np.float64),
         elem_volumes_m3=np.asarray(volumes_list, dtype=np.float64),
         is_design_element=np.asarray(is_design_list, dtype=np.bool_),
+        domain_ids=np.asarray(domain_list, dtype=np.int64),
         orbit_ids=np.asarray(orbit_list, dtype=np.int64),
         fixed_bolt_nodes=sorted(fixed_bolt_nodes),
         loaded_seal_nodes=sorted(loaded_seal_nodes),
-        char_elem_size_m=max(h_flange, h_nozzle),
+        char_elem_size_m=max(h_flange, h_nozzle, h_aft),
     )
 
 
@@ -671,6 +704,7 @@ def run_topology_optimization(
     *,
     output_dir: str | os.PathLike[str] = DEFAULT_TOPOLOGY_OUTPUT_DIR,
     target_volume_fraction: float = DEFAULT_TARGET_VOLUME_FRACTION,
+    target_mass_reduction_fraction: float | None = None,
     filter_radius_m: float | None = None,
     evolutionary_rate: float = 0.10,
     max_addition_ratio: float = 0.08,
@@ -679,7 +713,14 @@ def run_topology_optimization(
     wall_temperature_K: float = DEFAULT_CASING_WALL_TEMP_K,
     db_path: str | os.PathLike[str] | None = None,
 ) -> BESOTopologySolution:
-    """Run CalculiX BESO topology optimization on the forward bulkhead flange & nozzle ribs."""
+    """Run 3-zone CalculiX BESO topology optimization (bulkhead, nozzle ribs, aft collar)."""
+    if target_mass_reduction_fraction is not None:
+        if not (0.20 <= target_mass_reduction_fraction <= 0.55):
+            raise ValueError(
+                "target_mass_reduction_fraction must lie in [0.20, 0.55], "
+                f"got {target_mass_reduction_fraction}"
+            )
+        target_volume_fraction = 1.0 - float(target_mass_reduction_fraction)
     if not (0.15 <= target_volume_fraction < 1.0):
         raise ValueError(
             f"target_volume_fraction must lie in [0.15, 1.0), got {target_volume_fraction}"
@@ -865,6 +906,30 @@ def run_topology_optimization(
             other_mass_kg=state.mass.other_mass_kg,
         )
 
+    zone_titles: tuple[tuple[int, str], ...] = (
+        (0, "Forward Thrust Bulkhead & Mounting Flange"),
+        (1, "External Nozzle Stiffening Ribs & Bell Collar"),
+        (2, "Aft Retaining Collar & Thrust-Stand Lugs"),
+    )
+    zone_summaries_list: list[ZoneTopologySummary] = []
+    for dom_id, z_name in zone_titles:
+        dom_mask = mesh.domain_ids == dom_id
+        if not np.any(dom_mask):
+            continue
+        init_m = float(np.sum(mesh.elem_volumes_m3[dom_mask])) * rho
+        opt_m = float(np.sum(mesh.elem_volumes_m3[dom_mask & (densities >= 0.5)])) * rho
+        saved_pct = ((init_m - opt_m) / init_m * 100.0) if init_m > 0.0 else 0.0
+        zone_summaries_list.append(
+            ZoneTopologySummary(
+                zone_name=z_name,
+                initial_mass_kg=init_m,
+                optimized_mass_kg=opt_m,
+                mass_saved_pct=saved_pct,
+                keep_out_elements=int(np.sum(dom_mask & (~design_mask))),
+                design_elements=int(np.sum(dom_mask & design_mask)),
+            )
+        )
+
     updated_state = state.with_log(
         "topology_opt",
         (
@@ -897,4 +962,5 @@ def run_topology_optimization(
         final_compliance_J=final_compliance,
         achieved_volume_fraction=final_metrics.design_volume_fraction,
         filter_radius_m=r_min,
+        zone_summaries=tuple(zone_summaries_list),
     )

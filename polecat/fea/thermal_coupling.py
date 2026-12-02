@@ -361,6 +361,8 @@ def evaluate_bartz_profile(
     *,
     num_axial_points: int = 121,
     wall_temp_ref_K: float = 550.0,
+    use_empirical_laws: bool = True,
+    memory_db_path: str | os.PathLike[str] | None = None,
     db_path: str | os.PathLike[str] | None = None,
 ) -> BartzProfileResult:
     """Evaluate 1D Bartz ``h_g(x)`` across chamber, convergent cone, throat, and divergent bell."""
@@ -424,6 +426,25 @@ def evaluate_bartz_profile(
         hg_arr[i] = hg
 
     throat_idx = int(np.argmin(np.abs(z_grid - z_throat)))
+    if use_empirical_laws:
+        from polecat.reasoning.empirical_law_learner import load_active_empirical_laws
+
+        laws = load_active_empirical_laws(memory_db_path)
+        if laws is not None and laws.thermal_biot_soak is not None:
+            cas_info = get_material_props(
+                state.requirements.casing_material_id, wall_temp_ref_K, db_path=db_path
+            )
+            t_wall_cas = state.casing.wall_thickness_m if state.casing is not None else 3.0e-3
+            mu_gas = 6.5e-5 * math.pow(max(300.0, tc) / 1800.0, 0.65)
+            re_t = (2.0 * pc * spec.r_throat_m) / max(1.0e-8, c_star * mu_gas)
+            bi_est = max(
+                1.0e-3,
+                (float(hg_arr[throat_idx]) * t_wall_cas)
+                / max(1.0, cas_info.thermal_conductivity_W_mK),
+            )
+            scale = laws.predict_thermal_htc_multiplier(bi_est, re_t, 0.72)
+            hg_arr = hg_arr * scale
+
     chamber_mask = z_grid <= z_noz_start
     chamber_htc = float(np.mean(hg_arr[chamber_mask])) if np.any(chamber_mask) else float(hg_arr[0])
 
@@ -1004,6 +1025,8 @@ def run_coupled_thermo_structural_fea(
     mesh_size_from_curvature: int = 14,
     mesh_size_min_mm: float = 2.4,
     mesh_size_max_mm: float = 12.0,
+    use_empirical_laws: bool = True,
+    memory_db_path: str | os.PathLike[str] | None = None,
     db_path: str | os.PathLike[str] | None = None,
 ) -> ThermalCouplingResult:
     """Run Bartz -> CalculiX ``*HEAT TRANSFER`` (burn + 5s soak) -> coupled ``*STATIC`` check."""
@@ -1021,7 +1044,12 @@ def run_coupled_thermo_structural_fea(
     burn_time_s = state.ballistics.burn_time_s
     max_pc_Pa = state.ballistics.max_chamber_pressure_Pa
 
-    bartz = evaluate_bartz_profile(state, db_path=db_path)
+    bartz = evaluate_bartz_profile(
+        state,
+        use_empirical_laws=use_empirical_laws,
+        memory_db_path=memory_db_path,
+        db_path=db_path,
+    )
     mesh = mesh_thermo_structural_assembly(
         cad,
         mesh_size_from_curvature=mesh_size_from_curvature,
@@ -1259,13 +1287,28 @@ def run_coupled_thermo_structural_fea(
         thermal_soak_margin=soak_margin,
         passed=passed,
     )
+    erosion_note = ""
+    if use_empirical_laws and state.propellant is not None:
+        from polecat.reasoning.empirical_law_learner import load_active_empirical_laws
+
+        laws = load_active_empirical_laws(memory_db_path)
+        if laws is not None and laws.throat_erosion is not None:
+            t_melt_noz = (
+                3300.0 if req.nozzle_material_id is MaterialId.ISOMOLDED_GRAPHITE else 1600.0
+            )
+            dr_m = laws.predict_throat_erosion_m(
+                max_pc_Pa, burn_time_s, state.propellant.flame_temp_K, t_melt_noz
+            )
+            erosion_note = f", empirical_dr_t={dr_m * 1e3:.3f}mm"
+
     updated_state = state.with_log(
         "thermal_coupling",
         (
             f"Bartz h_throat={bartz.throat_htc_W_m2K:.0f} W/(m^2*K), "
             f"T_noz_max={thermal_res.peak_nozzle_temp_K:.1f} K, "
             f"T_cas_max={thermal_res.peak_casing_temp_K:.1f} K, "
-            f"cas_margin={cas_margin:.3f}, soak_margin={soak_margin:.3f}, passed={passed}"
+            f"cas_margin={cas_margin:.3f}, soak_margin={soak_margin:.3f}, "
+            f"passed={passed}{erosion_note}"
         ),
         thermal=summary,
     )

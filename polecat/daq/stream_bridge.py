@@ -37,6 +37,12 @@ import pandas as pd
 import serial_asyncio
 
 from polecat.config import DesignRequirements, EngineState, MaterialId, PropellantId
+from polecat.core_accel import (
+    DAQBatchEvalResult,
+    RedlineCheckResult,
+    check_redline_frame,
+    parse_and_check_daq_batch,
+)
 from polecat.database import get_propellant_props
 from polecat.memory.design_store import init_memory_db, resolve_memory_db_path
 from polecat.solvers.ballistics_1d import Ballistics1DSolution, solve_ballistics_1d
@@ -54,8 +60,10 @@ __all__ = [
     "SerialTransport",
     "UDPTransport",
     "encode_binary_daq_frame",
+    "evaluate_redline_frame",
     "export_daq_to_static_fire_df",
     "init_daq_tables",
+    "parse_and_check_binary_stream",
     "parse_daq_frame",
     "query_daq_telemetry",
 ]
@@ -165,6 +173,60 @@ def parse_daq_frame(raw: bytes | str, seq_no: int = 0) -> DAQPacket | None:
     if not all(math.isfinite(v) for v in (f_val, pc_val, t_th_val, t_bh_val)):
         return None
     return DAQPacket(ts_val, f_val, pc_val, t_th_val, t_bh_val, seq_no)
+
+
+def evaluate_redline_frame(
+    pkt: DAQPacket,
+    *,
+    t_s: float,
+    dt_dt_k_s: float = 0.0,
+    ignition_window_s: float = 0.25,
+    pc_ignition_max_bar: float = 65.0,
+    pc_steady_max_bar: float = 58.0,
+    pc_steady_min_bar: float = 10.0,
+    dt_dt_max_k_s: float = 450.0,
+    t_wall_abort_k: float = 520.0,
+    t_throat_abort_k: float = 2400.0,
+) -> RedlineCheckResult:
+    """Evaluate a :class:`DAQPacket` against compiled redlines via Rust ``polecat_core``."""
+    return check_redline_frame(
+        t_s=t_s,
+        pc_bar=pkt.pc_bar,
+        tc_throat_k=pkt.tc_throat_K,
+        tc_bulkhead_k=pkt.tc_bulkhead_K,
+        dt_dt_k_s=dt_dt_k_s,
+        ignition_window_s=ignition_window_s,
+        pc_ignition_max_bar=pc_ignition_max_bar,
+        pc_steady_max_bar=pc_steady_max_bar,
+        pc_steady_min_bar=pc_steady_min_bar,
+        dt_dt_max_k_s=dt_dt_max_k_s,
+        t_wall_abort_k=t_wall_abort_k,
+        t_throat_abort_k=t_throat_abort_k,
+    )
+
+
+def parse_and_check_binary_stream(
+    raw_bytes: bytes | bytearray,
+    *,
+    ignition_window_s: float = 0.25,
+    pc_ignition_max_bar: float = 65.0,
+    pc_steady_max_bar: float = 58.0,
+    pc_steady_min_bar: float = 10.0,
+    dt_dt_max_k_s: float = 450.0,
+    t_wall_abort_k: float = 520.0,
+    t_throat_abort_k: float = 2400.0,
+) -> DAQBatchEvalResult:
+    """Zero-allocation binary DAQ batch parse + inline redline evaluation."""
+    return parse_and_check_daq_batch(
+        raw_bytes,
+        ignition_window_s=ignition_window_s,
+        pc_ignition_max_bar=pc_ignition_max_bar,
+        pc_steady_max_bar=pc_steady_max_bar,
+        pc_steady_min_bar=pc_steady_min_bar,
+        dt_dt_max_k_s=dt_dt_max_k_s,
+        t_wall_abort_k=t_wall_abort_k,
+        t_throat_abort_k=t_throat_abort_k,
+    )
 
 
 # --------------------------------------------------------------------------- #

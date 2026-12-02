@@ -48,7 +48,7 @@ class TestTrimeshGLBAndVTKExporter:
         assert bundle.stress_glb_path.is_file()
         assert bundle.thermal_glb_path.is_file()
         assert bundle.vtk_path.is_file()
-        assert len(bundle.stl_paths) == 4
+        assert len(bundle.stl_paths) == 6
         assert bundle.vertex_count > 100
         assert bundle.face_count > 100
         assert bundle.von_mises_max_pa > bundle.von_mises_min_pa > 0.0
@@ -274,6 +274,7 @@ class TestPySide6NativeGUIAndTauriScaffold:
         assert len(records) == 1
         win.load_historical_run(records[0].run_id)
         win.close()
+        app.processEvents()
 
     def test_install_desktop_script_and_tauri_v2_configuration(self, tmp_path: Path) -> None:
         script_path = REPO_ROOT / "scripts" / "install_desktop.sh"
@@ -410,6 +411,7 @@ class TestPySide6NativeGUIAndTauriScaffold:
         assert "Traceback (most recent call last):" in console_text
         assert "injected-worker-boom" in console_text
         win.close()
+        app.processEvents()
 
     def test_gui_app_preinit_and_worker_stage3_through_fea_and_viewport(
         self, tmp_path: Path, db_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -455,3 +457,4 @@ class TestPySide6NativeGUIAndTauriScaffold:
         win.viewport_3d.set_view_mode("assembly")
         assert str(win.viewport_3d.active_mode) == "assembly"
         win.close()
+        app.processEvents()
