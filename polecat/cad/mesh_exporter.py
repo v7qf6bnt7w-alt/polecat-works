@@ -45,7 +45,7 @@ UInt8Array = npt.NDArray[np.uint8]
 type ColorMode = Literal["assembly", "von_mises_pa", "temp_k"]
 
 
-#: Distinct engineering metallic/graphite RGBA palette (0..255) for assembly parts (v1.0.1).
+#: Distinct engineering metallic/graphite RGBA palette (0..255) for assembly parts (v1.0.2).
 PART_RGBA_PALETTE: Final[dict[str, tuple[int, int, int, int]]] = {
     "casing": (142, 149, 158, 255),  # brushed titanium gray #8E959E
     "liner": (217, 119, 6, 255),  # warm amber #D97706

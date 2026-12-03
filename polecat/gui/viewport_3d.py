@@ -1,4 +1,4 @@
-"""Interactive 3D VTK / PyVistaQt CAD & FEA inspection viewport for Polecat Works v1.0.1.
+"""Interactive 3D VTK / PyVistaQt CAD & FEA inspection viewport for Polecat Works v1.0.2.
 
 Supports four selectable engineering visualization modes on a pure-black ``#000000``
 canvas with subtle ``#1F1F1F`` reference grid lines:
