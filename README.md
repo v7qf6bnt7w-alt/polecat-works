@@ -5,7 +5,13 @@ liquid regenerative-cooled, hybrid, and aerospike rocket propulsion — combinin
 native Rust SDF/FEA/CAM/fluid kernels (`polecat_core`), B-Rep STEP/DXF CAD
 generation, headless Gmsh/CalculiX FEA, two-phase CHF & transient startup physics,
 TVC/GNC closed-loop dynamics, hardware-ready DAQ redline compilation, and a
-dual PySide6 / Tauri v2 desktop workstation.
+A dual PySide6 / Tauri v2 desktop workstation (`v1.0.2`).
+
+## What's New in v1.0.2
+
+* **Stage 36 As-Built 3D Metrology & Pre-Fire Re-Qualification:** Parallel Horn-quaternion ICP scan alignment (`.stl` / `.ply` / `.xyz` + CMM inspection) onto nominal `SparseField`, wall-thickness & O-ring gland compliance heatmaps (`.glb`), SDF perturbation + native cut-voxel thermo-structural FEM re-verification issuing deterministic `GO_FOR_HOT_FIRE` / `NO_GO_REJECT` certificates with Stage 24 empirical feedback.
+* **Multi-Regime & Nozzle Architecture Selectors:** Left control dock now filters propellants dynamically across `SOLID`, `HYBRID`, and `LIQUID_REGEN` with regime-specific inputs (`O/F Ratio`, `L*`, `Coolant Channels`, `Ox Tank Pressure`) and `DE_LAVAL_CONICAL` / `RAO_BELL` / `TOROIDAL_AEROSPIKE` nozzle selection.
+* **3D Viewport & Ubuntu 26.04 UX:** Camera pose preservation across tabs/sliders + `Reset View (R)`, 4-peel depth peeling for translucent X-Ray casings without clipping, longitudinal-perpendicular `XZ` / `XY` section slicing, unlocked maximize/restore + `F11` fullscreen, and horizontally scrollable non-elided tab bars.
 
 ## Principles
 
@@ -30,7 +36,7 @@ dual PySide6 / Tauri v2 desktop workstation.
 polecat-works/
 ├── polecat_core/                  # Rust + PyO3 + Rayon native engineering kernel
 │   └── src/
-│       ├── geom/                  # Sparse SDF bricks, Eikonal, Dual Contouring, TPMS/Helix, DFM, Diff
+│       ├── geom/                  # Sparse SDF bricks, Eikonal, Dual Contouring, TPMS/Helix, DFM, Diff, ICP Metrology
 │       ├── cam/                   # CNC turning/grooving/threading (.ngc) & LPBF slicer
 │       ├── fea/                   # Native cut-voxel hexahedral thermal + elastic PCG FEM
 │       ├── fluids/                # Two-phase coolant boiling & Tong/Sieder-Tate CHF solver
@@ -46,17 +52,17 @@ polecat-works/
 │   ├── cad/                       # OpenCascade/build123d B-Rep STEP/DXF, hybrid SDF compiler, gimbal CAD
 │   ├── cam/                       # Python CNC & LPBF manufacturing pack orchestrator
 │   ├── fea/                       # Headless Gmsh C3D10 + CalculiX FEA & BESO topology optimization
-│   ├── daq/                       # Cold-flow qualification & C++17 / MicroPython redline compiler
+│   ├── daq/                       # Cold-flow qualification, C++17 / MicroPython redlines & Stage 36 As-Built Metrology
 │   ├── mission/                   # RocketPy 6-DOF closed-loop flight digital twin
 │   ├── calibration/               # Static-fire log ingestion & burn-rate calibration
 │   ├── memory/                    # SQLite design lineage, warm-start, & Stage 34 immutable revision vault
 │   ├── learning/                  # PyTorch surrogate, NSGA-II optimizer & retroactive engine
-│   ├── gui/                       # PySide6 Obsidian workstation & interactive VTK/PyVistaQt 3D viewport
+│   ├── gui/                       # PySide6 Obsidian workstation (v1.0.2 multi-regime, depth-peeling X-Ray, Metrology UI)
 │   └── api/                       # FastAPI + WebSocket sidecar for desktop workstation
 ├── desktop/                       # Tauri v2 + React + Three.js dark desktop workstation (`v1.0.2`)
 ├── scripts/install_desktop.sh     # Ubuntu 26.04 LTS desktop launcher & full build installer
 ├── data/                          # materials_propellants.db & polecat_memory.db
-└── tests/                         # Comprehensive Stage 30–35 & regression pytest suites
+└── tests/                         # Comprehensive Stage 30–36 & regression pytest suites
 ```
 
 ## Download & Install Polecat Works v1.0.2 on Linux Ubuntu 26.04 LTS

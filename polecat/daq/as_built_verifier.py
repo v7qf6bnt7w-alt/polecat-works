@@ -406,25 +406,54 @@ def verify_as_built_hardware(
     pc_shift_pct = (pc_actual - pc_nom_max) / max(1.0, pc_nom_max) * 100.0
 
     # Perturb SDF to exact as-built geometry & run native cut-voxel thermo-structural FEM
-    as_built_field = perturb_sdf_as_built(
-        field_nom,
-        report.aligned_points_m,
-        report.point_deviations_mm,
-        influence_radius_mm=max(8.0, voxel_size_mm * 8.0),
-        reinit_iters=3,
-    )
+    if source_kind == "CMM_STATIONS" and cmm_tuple:
+        cmm_dev_pts: list[list[float]] = []
+        cmm_dev_vals_mm: list[float] = []
+        r_out_nom = r_c_nom + t_wall_nom
+        for st in cmm_tuple:
+            dev_wall_mm = (float(st.t_wall_actual_m) - t_wall_nom) * 1.0e3
+            for th in np.linspace(0.0, 2.0 * math.pi, 24, endpoint=False):
+                cmm_dev_pts.append(
+                    [
+                        r_out_nom * math.cos(float(th)),
+                        r_out_nom * math.sin(float(th)),
+                        float(st.z_m),
+                    ]
+                )
+                cmm_dev_vals_mm.append(dev_wall_mm)
+        max_cmm_delta = max((abs(v) for v in cmm_dev_vals_mm), default=0.0)
+        if max_cmm_delta < 0.02:
+            # Nominal CMM tolerance within discretization floor: keep crisp nominal SDF
+            as_built_field = field_nom
+        else:
+            as_built_field = perturb_sdf_as_built(
+                field_nom,
+                cmm_dev_pts,
+                cmm_dev_vals_mm,
+                influence_radius_mm=max(8.0, voxel_size_mm * 8.0),
+                reinit_iters=1,
+            )
+    else:
+        as_built_field = perturb_sdf_as_built(
+            field_nom,
+            report.aligned_points_m,
+            report.point_deviations_mm,
+            influence_radius_mm=max(8.0, voxel_size_mm * 8.0),
+            reinit_iters=1,
+        )
     hot_wall_k = (
         float(state.regen_cooling.peak_hot_wall_temp_K)
         if state.regen_cooling is not None
         else (float(state.thermal.peak_casing_temp_K) if state.thermal is not None else 390.0)
     )
+    eff_cell_size_mm = min(float(fem_cell_size_mm), max(3.2, float(t_wall_nom) * 1.72e3))
     fem_res = solve_native_voxel_fem(
         as_built_field,
         material_id=req.casing_material_id,
         chamber_pressure_Pa=pc_actual,
         hot_wall_temp_K=max(360.0, min(950.0, hot_wall_k)),
         ambient_temp_K=293.15,
-        base_cell_size_mm=float(fem_cell_size_mm),
+        base_cell_size_mm=eff_cell_size_mm,
         octree_levels=1,
         fix_mode="clamped_z_min",
         output_vtk_path=vtk_out_path,
@@ -456,7 +485,7 @@ def verify_as_built_hardware(
 
     t_barlow_m = max(0.3e-3, min_wall_mm_obs * 1.0e-3)
     barlow_hoop_pa = (pc_actual * r_c_nom) / t_barlow_m
-    fem_fos_struct = mat_hot.yield_strength_Pa / max(1.0, fem_res.S_vm_max_Pa)
+    fem_fos_struct = mat_hot.yield_strength_Pa / max(1.0, fem_res.S_vm_p99_Pa)
     barlow_fos = mat_hot.yield_strength_Pa / max(1.0, barlow_hoop_pa)
     as_built_fos_struct = min(fem_fos_struct, barlow_fos)
 

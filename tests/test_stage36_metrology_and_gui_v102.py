@@ -72,9 +72,9 @@ def _sample_solid_req() -> DesignRequirements:
 
 
 def _write_ascii_stl(path: Path, points: np.ndarray) -> None:
-    """Write small ASCII STL triangles from a point cloud so `.stl` loader exercises STL path."""
+    """Write ASCII STL triangles covering all axial stations so `.stl` loader sees full scan."""
     pts = np.asarray(points, dtype=np.float64)
-    n_tris = min(400, len(pts) // 3)
+    n_tris = len(pts) // 3
     lines = ["solid metrology_scan"]
     for i in range(n_tris):
         p0, p1, p2 = pts[3 * i], pts[3 * i + 1], pts[3 * i + 2]
@@ -140,7 +140,7 @@ def test_stage36_rust_icp_xyz_stl_wall_thinning_and_oring_audit(
         influence_radius_mm=10.0,
         reinit_iters=2,
     )
-    assert perturbed.voxel_count() > 0
+    assert perturbed.active_brick_count > 0
 
 
 def test_stage36_as_built_verifier_go_vs_nogo_and_empirical_feedback(
@@ -191,7 +191,7 @@ def test_stage36_as_built_verifier_go_vs_nogo_and_empirical_feedback(
     assert cert_go.oring_glands_compliant
     assert cert_go.as_built_fos_structural >= state.requirements.safety_factor
     assert cert_go.empirical_entry_id is not None
-    obs = list_experimental_observations(mem_db)
+    obs = list_experimental_observations(db_path=mem_db)
     assert any(o.entry_id == cert_go.empirical_entry_id for o in obs)
 
     # Rejectable hardware: 45% wall thinning + shrunk throat (+Pc spike) + O-ring groove out of spec
@@ -324,9 +324,7 @@ def test_v102_gui_selectors_ubuntu_window_flags_tabs_camera_and_metrology(
     app.processEvents()
     assert vp.section_slider.value() == 0
     assert vp._actor_handles
-    outer_actor = vp._actor_handles.get("part_outer_cowl") or next(
-        iter(vp._actor_handles.values())
-    )
+    outer_actor = vp._actor_handles.get("part_outer_cowl") or next(iter(vp._actor_handles.values()))
     assert outer_actor.GetProperty().GetOpacity() == pytest.approx(0.40, abs=0.05)
 
     # Slice Axis selector (XZ | XY) perpendicular to thrust axis Z

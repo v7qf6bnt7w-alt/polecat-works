@@ -1,4 +1,4 @@
-"""Stage 35 validation: v1.0.1 release, Rust two-phase CHF, chill-down & DAQ transients."""
+"""Stage 35 validation: v1.0.2 release, Rust two-phase CHF, chill-down & DAQ transients."""
 
 from __future__ import annotations
 
