@@ -80,38 +80,38 @@ def _solve_sample_liquid(
 
 
 def test_v101_release_metadata_installer_and_readme(tmp_path: Path) -> None:
-    assert polecat.__version__ == "1.0.1"
-    assert polecat_core.version() == "1.0.1"
+    assert polecat.__version__ == "1.0.2"
+    assert polecat_core.version() == "1.0.2"
 
     py_meta = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert py_meta["project"]["version"] == "1.0.1"
+    assert py_meta["project"]["version"] == "1.0.2"
 
     cargo_meta = tomllib.loads(
         (REPO_ROOT / "polecat_core" / "Cargo.toml").read_text(encoding="utf-8")
     )
-    assert cargo_meta["package"]["version"] == "1.0.1"
+    assert cargo_meta["package"]["version"] == "1.0.2"
 
     core_py = tomllib.loads(
         (REPO_ROOT / "polecat_core" / "pyproject.toml").read_text(encoding="utf-8")
     )
-    assert core_py["project"]["version"] == "1.0.1"
+    assert core_py["project"]["version"] == "1.0.2"
 
     pkg_json = json.loads((REPO_ROOT / "desktop" / "package.json").read_text(encoding="utf-8"))
-    assert pkg_json["version"] == "1.0.1"
+    assert pkg_json["version"] == "1.0.2"
 
     tauri_cargo = tomllib.loads(
         (REPO_ROOT / "desktop" / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8")
     )
-    assert tauri_cargo["package"]["version"] == "1.0.1"
+    assert tauri_cargo["package"]["version"] == "1.0.2"
 
     tauri_conf = json.loads(
         (REPO_ROOT / "desktop" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
     )
-    assert tauri_conf["version"] == "1.0.1"
+    assert tauri_conf["version"] == "1.0.2"
 
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     for required_token in (
-        "v1.0.1",
+        "v1.0.2",
         "Ubuntu 26.04 LTS",
         "uv sync",
         "maturin develop",
@@ -122,7 +122,7 @@ def test_v101_release_metadata_installer_and_readme(tmp_path: Path) -> None:
     script = REPO_ROOT / "scripts" / "install_desktop.sh"
     help_proc = subprocess.run(["bash", str(script), "--help"], capture_output=True, text=True)
     assert help_proc.returncode == 0
-    assert "1.0.1" in help_proc.stdout
+    assert "1.0.2" in help_proc.stdout
 
     env = os.environ.copy()
     env["DESKTOP_ENTRY_DIR"] = str(tmp_path / "apps")
@@ -130,7 +130,7 @@ def test_v101_release_metadata_installer_and_readme(tmp_path: Path) -> None:
     assert inst_proc.returncode == 0
     desktop_text = (tmp_path / "apps" / "polecat-works.desktop").read_text(encoding="utf-8")
     assert "Name=Polecat Works\n" in desktop_text
-    assert "1.0.1" in desktop_text
+    assert "1.0.2" in desktop_text
 
 
 def test_rust_two_phase_chf_and_mitigation(seeded_db: Path) -> None:

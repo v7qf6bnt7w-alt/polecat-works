@@ -1,4 +1,4 @@
-# Polecat Works v1.0.1
+# Polecat Works v1.0.2
 
 A deterministic, self-learning **Computational Engineering Model (CEM)** for solid,
 liquid regenerative-cooled, hybrid, and aerospike rocket propulsion — combining
@@ -37,7 +37,7 @@ polecat-works/
 │       ├── physics/               # Monte Carlo tolerances, MOC water-hammer, acoustics
 │       └── daq/                   # Lock-free telemetry ring buffer & real-time redlines
 ├── polecat/
-│   ├── _version.py                # Release version ("1.0.1")
+│   ├── _version.py                # Release version ("1.0.2")
 │   ├── config.py                  # Pydantic v2 SI models: DesignRequirements, EngineState, ...
 │   ├── database.py                # SQLite schema, seed data, interpolation & query API
 │   ├── cli.py                     # Unified Polecat CLI (`polecat design`, `polecat status`)
@@ -53,15 +53,15 @@ polecat-works/
 │   ├── learning/                  # PyTorch surrogate, NSGA-II optimizer & retroactive engine
 │   ├── gui/                       # PySide6 Obsidian workstation & interactive VTK/PyVistaQt 3D viewport
 │   └── api/                       # FastAPI + WebSocket sidecar for desktop workstation
-├── desktop/                       # Tauri v2 + React + Three.js dark desktop workstation (`v1.0.1`)
+├── desktop/                       # Tauri v2 + React + Three.js dark desktop workstation (`v1.0.2`)
 ├── scripts/install_desktop.sh     # Ubuntu 26.04 LTS desktop launcher & full build installer
 ├── data/                          # materials_propellants.db & polecat_memory.db
 └── tests/                         # Comprehensive Stage 30–35 & regression pytest suites
 ```
 
-## Download & Install Polecat Works v1.0.1 on Linux Ubuntu 26.04 LTS
+## Download & Install Polecat Works v1.0.2 on Linux Ubuntu 26.04 LTS
 
-Follow these steps to download, build, and install **Polecat Works (`v1.0.1`)** on **Ubuntu 26.04 LTS** (Wayland or X11).
+Follow these steps to download, build, and install **Polecat Works (`v1.0.2`)** on **Ubuntu 26.04 LTS** (Wayland or X11).
 
 ### 1. Install System Dependencies (APT, CalculiX, Gmsh, Compilers & Tauri GTK/WebKit)
 ```bash
@@ -84,13 +84,13 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 ```
 
-### 3. Download / Clone Polecat Works `v1.0.1`
+### 3. Download / Clone Polecat Works `v1.0.2`
 ```bash
 git clone https://github.com/v7qf6bnt7w-alt/polecat-works.git polecat-works
 cd polecat-works
-git checkout v1.0.1
+git checkout v1.0.2
 ```
-*(Alternatively, download and extract the `polecat-works-v1.0.1.tar.gz` release archive and `cd` into `polecat-works/`.)*
+*(Alternatively, download and extract the `polecat-works-v1.0.2.tar.gz` release archive and `cd` into `polecat-works/`.)*
 
 ### 4. Set Up Python Backend, Build `polecat_core` Rust Kernel & Seed Databases
 ```bash

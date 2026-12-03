@@ -7,8 +7,9 @@ import os
 from pathlib import Path
 from typing import Final
 
+import numpy as np
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QCloseEvent
+from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -23,7 +25,9 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSlider,
+    QSpinBox,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -58,9 +62,14 @@ from polecat.cam.toolpath_compiler import (
 from polecat.config import (
     BRITTLE_MATERIALS,
     DesignRequirements,
+    HybridMotorConfig,
+    LiquidEngineConfig,
     ManufacturingProfile,
     MaterialId,
+    NozzleArchitecture,
     PropellantId,
+    PropellantPairId,
+    PropulsionRegime,
 )
 from polecat.core_accel import (
     RUST_ACCEL_AVAILABLE,
@@ -68,6 +77,12 @@ from polecat.core_accel import (
     AccelBenchmarkSummary,
     backend_name,
     benchmark_rust_vs_python,
+)
+from polecat.daq.as_built_verifier import (
+    CmmStationMeasurement,
+    ORingGlandSpec,
+    PreFireCertificate,
+    verify_as_built_hardware,
 )
 from polecat.database import list_materials, list_propellants
 from polecat.fea.native_solver import FeaEngine, NativeVoxelFemResult, solve_native_voxel_fem
@@ -113,11 +128,24 @@ class PolecatMainWindow(QMainWindow):
         self._last_hybrid_result: HybridCompilationResult | None = None
         self._last_cam_bundle: CamOverlayBundle | None = None
         self._last_native_fea_result: NativeVoxelFemResult | None = None
+        self._last_prefire_certificate: PreFireCertificate | None = None
         self._experimental_lab_dialog: ExperimentalWorkshopLabDialog | None = None
 
+        # Explicit top-level flags & unlocked bounds so Ubuntu 26.04 maximize/restore works
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.WindowMinimizeButtonHint
+            | Qt.WindowType.WindowMaximizeButtonHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
+        self.setMinimumSize(960, 640)
+        self.setMaximumSize(16_777_215, 16_777_215)
         self.setWindowTitle(f"Polecat Works v{__version__} | Solid Propulsion CEM Workstation")
         self.resize(1540, 940)
         self.setStyleSheet(DARK_WORKSTATION_QSS)
+
+        self._fullscreen_shortcut = QShortcut(QKeySequence(Qt.Key.Key_F11), self)
+        self._fullscreen_shortcut.activated.connect(self.toggle_fullscreen)
 
         self._build_top_toolbar()
 
@@ -152,6 +180,14 @@ class PolecatMainWindow(QMainWindow):
         self.telemetry_tabs.revision_diff_panel.releaseUpdated.connect(
             lambda rel_id: self.console_log.appendPlainText(
                 f"[Team Vault] Updated release record {rel_id}"
+            )
+        )
+        self.telemetry_tabs.metrology_panel.verifyRequested.connect(
+            lambda scan_p, rt_mm, wall_mm, oring_mm: self.run_as_built_metrology(
+                scan_file_path=scan_p if scan_p else None,
+                cmm_throat_radius_mm=rt_mm,
+                cmm_wall_thickness_mm=wall_mm,
+                oring_dev_mm=oring_mm,
             )
         )
         right_dock = QDockWidget("Propulsion Telemetry, DFM Audit & Lineage Memory", self)
@@ -268,10 +304,39 @@ class PolecatMainWindow(QMainWindow):
         self.safety_factor_spin.setDecimals(2)
         form.addRow("Safety Factor:", self.safety_factor_spin)
 
+        self.regime_combo = QComboBox()
+        for regime in PropulsionRegime:
+            self.regime_combo.addItem(regime.value, regime)
+        self.regime_combo.currentIndexChanged.connect(self._on_propulsion_regime_changed)
+        form.addRow("Propulsion Regime:", self.regime_combo)
+
         self.propellant_combo = QComboBox()
-        for pid in list_propellants(self._propellant_db_path):
-            self.propellant_combo.addItem(pid.value, pid)
         form.addRow("Propellant:", self.propellant_combo)
+
+        self.of_ratio_spin = QDoubleSpinBox()
+        self.of_ratio_spin.setRange(0.8, 8.0)
+        self.of_ratio_spin.setValue(2.40)
+        self.of_ratio_spin.setDecimals(2)
+        form.addRow("O/F Ratio:", self.of_ratio_spin)
+
+        self.l_star_spin = QDoubleSpinBox()
+        self.l_star_spin.setRange(0.30, 3.00)
+        self.l_star_spin.setValue(1.10)
+        self.l_star_spin.setDecimals(2)
+        self.l_star_spin.setSuffix(" m")
+        form.addRow("Characteristic L*:", self.l_star_spin)
+
+        self.coolant_channels_spin = QSpinBox()
+        self.coolant_channels_spin.setRange(12, 240)
+        self.coolant_channels_spin.setValue(48)
+        form.addRow("Coolant Channels:", self.coolant_channels_spin)
+
+        self.ox_tank_pressure_bar_spin = QDoubleSpinBox()
+        self.ox_tank_pressure_bar_spin.setRange(15.0, 120.0)
+        self.ox_tank_pressure_bar_spin.setValue(52.0)
+        self.ox_tank_pressure_bar_spin.setDecimals(1)
+        self.ox_tank_pressure_bar_spin.setSuffix(" bar")
+        form.addRow("Ox Tank Pressure:", self.ox_tank_pressure_bar_spin)
 
         all_mats = list_materials(self._propellant_db_path)
         self.casing_mat_combo = QComboBox()
@@ -288,6 +353,13 @@ class PolecatMainWindow(QMainWindow):
             self.nozzle_mat_combo.setCurrentIndex(idx_graph)
         form.addRow("Nozzle Material:", self.nozzle_mat_combo)
 
+        self.nozzle_arch_combo = QComboBox()
+        self.nozzle_arch_combo.addItem("DE_LAVAL_CONICAL", NozzleArchitecture.CONICAL)
+        self.nozzle_arch_combo.addItem("RAO_BELL", NozzleArchitecture.RAO_BELL)
+        self.nozzle_arch_combo.addItem("TOROIDAL_AEROSPIKE", NozzleArchitecture.TOROIDAL_AEROSPIKE)
+        self.nozzle_arch_combo.currentIndexChanged.connect(lambda _idx: self._update_window_title())
+        form.addRow("Nozzle Architecture:", self.nozzle_arch_combo)
+
         self.mfg_profile_combo = QComboBox()
         for prof in ManufacturingProfile:
             self.mfg_profile_combo.addItem(prof.value, prof)
@@ -302,6 +374,11 @@ class PolecatMainWindow(QMainWindow):
         for eng in FeaEngine:
             self.fea_engine_combo.addItem(eng.value, eng)
         form.addRow("FEA Engine:", self.fea_engine_combo)
+
+        self._left_form_layout = form
+        self._repopulate_propellants_for_regime(PropulsionRegime.SOLID)
+        self._sync_regime_row_visibility(PropulsionRegime.SOLID)
+        self._update_window_title()
 
         vbox.addLayout(form)
 
@@ -343,8 +420,12 @@ class PolecatMainWindow(QMainWindow):
         vbox.addWidget(self.compile_hybrid_button)
         vbox.addStretch(1)
 
+        left_scroll = QScrollArea(self)
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        left_scroll.setWidget(panel)
         left_dock = QDockWidget("Mission & Manufacturing Parameters", self)
-        left_dock.setWidget(panel)
+        left_dock.setWidget(left_scroll)
         left_dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, left_dock)
 
@@ -384,17 +465,132 @@ class PolecatMainWindow(QMainWindow):
         self.console_log.appendPlainText(summary.summary_line)
         return summary
 
+    def toggle_fullscreen(self) -> None:
+        """Toggle fullscreen workstation layout via F11."""
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self.showFullScreen()
+
+    def _repopulate_propellants_for_regime(self, regime: PropulsionRegime) -> None:
+        self.propellant_combo.blockSignals(True)
+        self.propellant_combo.clear()
+        if regime is PropulsionRegime.SOLID:
+            for pid in list_propellants(self._propellant_db_path):
+                self.propellant_combo.addItem(pid.value, pid)
+        elif regime is PropulsionRegime.HYBRID:
+            for pair in (PropellantPairId.N2O_HTPB, PropellantPairId.N2O_PARAFFIN):
+                self.propellant_combo.addItem(pair.value, pair)
+        else:
+            for pair in (
+                PropellantPairId.LOX_ETHANOL_E100,
+                PropellantPairId.LOX_RP1,
+                PropellantPairId.N2O_ETHANOL,
+            ):
+                self.propellant_combo.addItem(pair.value, pair)
+        self.propellant_combo.blockSignals(False)
+
+    def _sync_regime_row_visibility(self, regime: PropulsionRegime) -> None:
+        is_liquid = regime is PropulsionRegime.LIQUID_REGEN
+        is_hybrid = regime is PropulsionRegime.HYBRID
+        self._left_form_layout.setRowVisible(self.of_ratio_spin, is_liquid)
+        self._left_form_layout.setRowVisible(self.l_star_spin, is_liquid)
+        self._left_form_layout.setRowVisible(self.coolant_channels_spin, is_liquid)
+        self._left_form_layout.setRowVisible(self.ox_tank_pressure_bar_spin, is_hybrid)
+
+    def _update_window_title(self) -> None:
+        regime = self.current_propulsion_regime()
+        arch = self.current_nozzle_architecture()
+        regime_label = {
+            PropulsionRegime.SOLID: "Solid",
+            PropulsionRegime.HYBRID: "Hybrid",
+            PropulsionRegime.LIQUID_REGEN: "Liquid Bipropellant",
+        }[regime]
+        arch_tag = " | Toroidal Aerospike" if arch is NozzleArchitecture.TOROIDAL_AEROSPIKE else ""
+        self.setWindowTitle(
+            f"Polecat Works v{__version__} | {regime_label}{arch_tag} Propulsion CEM Workstation"
+        )
+
+    def _on_propulsion_regime_changed(self, _index: int) -> None:
+        regime = self.current_propulsion_regime()
+        self._repopulate_propellants_for_regime(regime)
+        self._sync_regime_row_visibility(regime)
+        self._update_window_title()
+
+    def current_propulsion_regime(self) -> PropulsionRegime:
+        data = self.regime_combo.currentData()
+        return (
+            data
+            if isinstance(data, PropulsionRegime)
+            else PropulsionRegime(self.regime_combo.currentText())
+        )
+
+    def set_propulsion_regime(self, regime: PropulsionRegime) -> None:
+        """Select propulsion regime (``SOLID`` | ``HYBRID`` | ``LIQUID_REGEN``)."""
+        idx = self.regime_combo.findData(regime)
+        if idx >= 0:
+            self.regime_combo.setCurrentIndex(idx)
+
+    def current_nozzle_architecture(self) -> NozzleArchitecture:
+        data = self.nozzle_arch_combo.currentData()
+        if isinstance(data, NozzleArchitecture):
+            return data
+        if isinstance(data, str):
+            with contextlib.suppress(ValueError):
+                return NozzleArchitecture(data)
+        return NozzleArchitecture.CONICAL
+
+    def set_nozzle_architecture(self, arch: NozzleArchitecture) -> None:
+        """Select nozzle topology (``CONICAL`` | ``RAO_BELL`` | ``TOROIDAL_AEROSPIKE``)."""
+        idx = self.nozzle_arch_combo.findData(arch)
+        if idx < 0:
+            idx = self.nozzle_arch_combo.findData(arch.value)
+        if idx >= 0:
+            self.nozzle_arch_combo.setCurrentIndex(idx)
+
     def current_design_requirements(self) -> DesignRequirements:
         """Build strict-SI :class:`DesignRequirements` from the left control panel widgets."""
+        regime = self.current_propulsion_regime()
+        nozzle_arch = self.current_nozzle_architecture()
+        prop_data = self.propellant_combo.currentData()
+        solid_pid = prop_data if isinstance(prop_data, PropellantId) else PropellantId.KNSO
+
+        liquid_cfg: LiquidEngineConfig | None = None
+        hybrid_cfg: HybridMotorConfig | None = None
+        if regime is PropulsionRegime.LIQUID_REGEN:
+            pair = (
+                prop_data
+                if isinstance(prop_data, PropellantPairId)
+                else PropellantPairId.LOX_ETHANOL_E100
+            )
+            liquid_cfg = LiquidEngineConfig(
+                propellant_pair_id=pair,
+                of_ratio=float(self.of_ratio_spin.value()),
+                l_star_m=float(self.l_star_spin.value()),
+                coolant_channel_count=int(self.coolant_channels_spin.value()),
+            )
+        elif regime is PropulsionRegime.HYBRID:
+            pair = (
+                prop_data if isinstance(prop_data, PropellantPairId) else PropellantPairId.N2O_HTPB
+            )
+            hybrid_cfg = HybridMotorConfig(
+                propellant_pair_id=pair,
+                oxidizer_tank_pressure_Pa=float(self.ox_tank_pressure_bar_spin.value()) * 1.0e5,
+            )
+
         return DesignRequirements(
             target_avg_thrust_N=float(self.thrust_spin.value()),
             burn_time_s=float(self.burn_time_spin.value()),
             max_outer_diameter_m=float(self.max_od_mm_spin.value()) * 1.0e-3,
             design_chamber_pressure_Pa=float(self.pressure_bar_spin.value()) * 1.0e5,
             safety_factor=float(self.safety_factor_spin.value()),
-            propellant_id=PropellantId(self.propellant_combo.currentText()),
+            propellant_id=solid_pid,
             casing_material_id=MaterialId(self.casing_mat_combo.currentText()),
             nozzle_material_id=MaterialId(self.nozzle_mat_combo.currentText()),
+            propulsion_regime=regime,
+            liquid_config=liquid_cfg,
+            hybrid_config=hybrid_cfg,
+            nozzle_architecture=nozzle_arch,
         )
 
     def current_manufacturing_profile(self) -> ManufacturingProfile:
@@ -530,9 +726,12 @@ class PolecatMainWindow(QMainWindow):
     ) -> CamOverlayBundle:
         """Compile Stage 31 CNC lathe & LPBF SDF toolpaths and render them in 3D."""
         spec_or_cad: CADAssemblyResult | MotorCADSpec
-        if self._last_payload is not None:
+        if self._last_payload is not None and self._last_payload.cad is not None:
             spec_or_cad = self._last_payload.cad
             state = self._last_payload.state
+        elif self._last_payload is not None:
+            state = self._last_payload.state
+            spec_or_cad = derive_motor_cad_spec(state, db_path=self._propellant_db_path)
         else:
             sol = solve_ballistics_1d(
                 self.current_design_requirements(),
@@ -673,6 +872,90 @@ class PolecatMainWindow(QMainWindow):
         self.console_log.appendPlainText(f"[Revision Diff] {report.causal_narrative}")
         return report
 
+    def run_as_built_metrology(
+        self,
+        *,
+        scan_file_path: str | os.PathLike[str] | None = None,
+        cmm_throat_radius_mm: float = 0.0,
+        cmm_wall_thickness_mm: float = 0.0,
+        oring_dev_mm: float = 0.015,
+        voxel_size_mm: float = 1.2,
+    ) -> PreFireCertificate:
+        """Execute Stage 36 3D scan/CMM ICP metrology, as-built voxel FEM & GO/NO-GO gate."""
+        req = self.current_design_requirements()
+        eff_state = (
+            self._last_payload.state
+            if self._last_payload is not None
+            else solve_ballistics_1d(req, db_path=self._propellant_db_path).state
+        )
+        run_id = (
+            self._last_payload.run_id if self._last_payload is not None else "metrology_preview"
+        )
+        r_c = (
+            0.5 * eff_state.casing.inner_diameter_m
+            if eff_state.casing is not None
+            else 0.45 * req.max_outer_diameter_m
+        )
+        t_nom = (
+            eff_state.casing.wall_thickness_m
+            if eff_state.casing is not None
+            else max(2.5e-3, 0.08 * req.max_outer_diameter_m)
+        )
+        l_cham = eff_state.casing.length_m if eff_state.casing is not None else 0.14
+        r_t_nom = (
+            0.5 * eff_state.nozzle.throat_diameter_m if eff_state.nozzle is not None else 0.35 * r_c
+        )
+        r_t_act_m = float(cmm_throat_radius_mm) * 1.0e-3 if cmm_throat_radius_mm > 0.0 else r_t_nom
+        t_wall_act_m = (
+            float(cmm_wall_thickness_mm) * 1.0e-3 if cmm_wall_thickness_mm > 0.0 else t_nom
+        )
+        glands = (ORingGlandSpec(name="forward_seal", z_center_m=0.012, tolerance_mm=0.05),)
+        cmm_stations: tuple[CmmStationMeasurement, ...] = ()
+        if scan_file_path is None:
+            cmm_stations = (
+                CmmStationMeasurement(
+                    z_m=0.012,
+                    r_inner_actual_m=r_c,
+                    t_wall_actual_m=t_wall_act_m,
+                    r_throat_actual_m=r_t_act_m,
+                    oring_gland_depth_actual_m=(1.6 + float(oring_dev_mm)) * 1.0e-3,
+                ),
+                CmmStationMeasurement(
+                    z_m=0.5 * l_cham,
+                    r_inner_actual_m=r_c,
+                    t_wall_actual_m=t_wall_act_m,
+                    r_throat_actual_m=r_t_act_m,
+                ),
+                CmmStationMeasurement(
+                    z_m=max(0.025, l_cham - 0.01),
+                    r_inner_actual_m=r_c,
+                    t_wall_actual_m=t_wall_act_m,
+                    r_throat_actual_m=r_t_act_m,
+                ),
+            )
+
+        cert = verify_as_built_hardware(
+            eff_state,
+            run_id=run_id,
+            scan_file_path=scan_file_path,
+            cmm_stations=cmm_stations if cmm_stations else None,
+            r_throat_actual_m=r_t_act_m if cmm_throat_radius_mm > 0.0 else None,
+            oring_glands=glands,
+            voxel_size_mm=voxel_size_mm,
+            output_dir=self._output_dir / "metrology",
+            memory_db_path=self._memory_db_path,
+            propellant_db_path=self._propellant_db_path,
+        )
+        self._last_prefire_certificate = cert
+        self.viewport_3d.load_as_built_metrology(cert.metrology.report, certificate=cert)
+        self.telemetry_tabs.update_as_built_metrology(cert)
+        self.console_log.appendPlainText(
+            f"[As-Built Metrology] {cert.verdict} ({cert.certificate_id}) | "
+            f"FoS_struct={cert.as_built_fos_structural:.2f}, "
+            f"Pc_actual={cert.predicted_pc_actual_Pa * 1e-5:.2f} bar"
+        )
+        return cert
+
     def trigger_pipeline_run(
         self,
         *,
@@ -727,17 +1010,31 @@ class PolecatMainWindow(QMainWindow):
             p.mesh_bundle,
             topology_stl_path=p.topology.stl_path if p.topology is not None else None,
         )
-        self.telemetry_tabs.update_ballistics_plot(
-            p.ballistics.t,
-            p.ballistics.P_c,
-            p.ballistics.F_thrust,
-            p.ballistics.K_n,
-        )
+        trace = p.telemetry_trace
+        if trace is not None:
+            t_arr, pc_arr, f_arr, kn_arr = trace.t, trace.P_c, trace.F_thrust, trace.K_n
+        elif p.ballistics is not None:
+            t_arr, pc_arr, f_arr, kn_arr = (
+                p.ballistics.t,
+                p.ballistics.P_c,
+                p.ballistics.F_thrust,
+                p.ballistics.K_n,
+            )
+        else:
+            t_b = max(0.2, float(p.state.requirements.burn_time_s))
+            t_arr = np.asarray([0.0, t_b], dtype=np.float64)
+            pc_arr = np.asarray(
+                [p.state.requirements.design_chamber_pressure_Pa] * 2, dtype=np.float64
+            )
+            f_arr = np.asarray([p.state.requirements.target_avg_thrust_N] * 2, dtype=np.float64)
+            kn_arr = np.asarray([100.0, 100.0], dtype=np.float64)
+
+        self.telemetry_tabs.update_ballistics_plot(t_arr, pc_arr, f_arr, kn_arr)
         self.telemetry_tabs.cold_flow_panel.set_active_engine_state(
             p.state,
             run_id=p.run_id,
-            t_s=p.ballistics.t.tolist(),
-            pc_Pa=p.ballistics.P_c.tolist(),
+            t_s=t_arr.tolist(),
+            pc_Pa=pc_arr.tolist(),
         )
 
         barlow_pa = p.record.solved_metrics.get("barlow_hoop_stress_Pa", 8.0e7)
@@ -751,6 +1048,23 @@ class PolecatMainWindow(QMainWindow):
                 else 1.75e8
             )
         )
+        dfm_sum = p.dfm_summary
+        if dfm_sum is not None:
+            dfm_checks_src = dfm_sum.checks
+            mc_fos = dfm_sum.worst_case_fos
+            dfm_prof_val = dfm_sum.profile_value
+            dfm_passed_val = dfm_sum.passed
+        elif p.dfm is not None:
+            dfm_checks_src = p.dfm.checks
+            mc_fos = p.dfm.monte_carlo.worst_case_safety_factor
+            dfm_prof_val = p.dfm.profile.value
+            dfm_passed_val = p.dfm.passed
+        else:
+            dfm_checks_src = ()
+            mc_fos = p.state.requirements.safety_factor
+            dfm_prof_val = ManufacturingProfile.CNC_LATHE_MILL.value
+            dfm_passed_val = True
+
         dfm_rows = tuple(
             (
                 c.check_name,
@@ -758,7 +1072,7 @@ class PolecatMainWindow(QMainWindow):
                 f"{c.limit_value:.4g} {c.units}",
                 c.passed,
             )
-            for c in p.dfm.checks
+            for c in dfm_checks_src
         )
         topo_rows_list: list[tuple[str, str, str, bool]] = []
         if p.topology is not None:
@@ -789,10 +1103,10 @@ class PolecatMainWindow(QMainWindow):
             fea_von_mises_pa=vm_pa,
             allowable_stress_pa=allow_pa,
             thermal_soak_margin=p.record.thermal_soak_margin,
-            mc_worst_case_fos=p.dfm.monte_carlo.worst_case_safety_factor,
+            mc_worst_case_fos=mc_fos,
             required_fos=p.state.requirements.safety_factor,
-            dfm_profile=p.dfm.profile.value,
-            dfm_passed=p.dfm.passed,
+            dfm_profile=dfm_prof_val,
+            dfm_passed=dfm_passed_val,
             dfm_checks=dfm_rows,
             topology_rows=tuple(topo_rows_list),
         )
@@ -830,6 +1144,12 @@ class PolecatMainWindow(QMainWindow):
     ) -> ExportedCADSpecBundle | None:
         """Export the active run's multi-body AP214 STEP assembly, part STEPs, JSON & MD specs."""
         if self._last_payload is None:
+            return None
+        if self._last_payload.cad is None:
+            self.console_log.appendPlainText(
+                "[Export] Multi-regime CAD meshes available in "
+                f"{self._last_payload.mesh_bundle.assembly_glb_path.parent}"
+            )
             return None
         target_root = Path(dest_dir) if dest_dir is not None else (self._output_dir / "exports")
         bundle = export_cad_and_specs_bundle(

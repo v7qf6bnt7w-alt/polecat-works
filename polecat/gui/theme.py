@@ -39,7 +39,7 @@ ACCENT_AMBER: Final[str] = "#F59E0B"
 VIEWPORT_GRID_COLOR: Final[str] = "#1F1F1F"
 VIEWPORT_EDGE_COLOR: Final[str] = "#2A2A2A"
 
-#: Contrasting metallic & composite color palette per assembly part (v1.0.1).
+#: Contrasting metallic & composite color palette per assembly part (v1.0.2).
 ASSEMBLY_PART_COLORS: Final[dict[str, str]] = {
     "casing": "#8E959E",
     "liner": "#D97706",

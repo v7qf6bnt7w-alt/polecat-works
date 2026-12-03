@@ -21,6 +21,8 @@ __all__ = [
     "ExtractedMesh",
     "ExtractedMeshProtocol",
     "MeshNumpyArrays",
+    "MetrologyReport",
+    "MetrologyReportProtocol",
     "ProfileInterp",
     "SdfDfmReport",
     "SdfDfmReportProtocol",
@@ -31,12 +33,14 @@ __all__ = [
     "SparseField",
     "SparseFieldProtocol",
     "VolumeConvergencePoint",
+    "align_scan_to_sdf",
     "benchmark_volume_convergence",
     "build_blended_chamber_flange_sdf",
     "build_revolved_nozzle_sdf",
     "diff_sparse_fields",
     "extracted_mesh_to_numpy",
     "extracted_mesh_to_trimesh",
+    "perturb_sdf_as_built",
 ]
 
 Float32Array = npt.NDArray[np.float32]
@@ -152,6 +156,61 @@ class SdfDiffReportProtocol(Protocol):
     def to_glb_bytes(self) -> bytes: ...
     def export_glb(self, path: str | Path) -> int: ...
     def to_dict(self) -> dict[str, object]: ...
+
+
+class MetrologyReportProtocol(Protocol):
+    """Typed protocol matching ``polecat_core.MetrologyReport``."""
+
+    @property
+    def icp_iterations(self) -> int: ...
+    @property
+    def icp_converged(self) -> bool: ...
+    @property
+    def point_count(self) -> int: ...
+    @property
+    def rotation_matrix(self) -> list[list[float]]: ...
+    @property
+    def translation_m(self) -> list[float]: ...
+    @property
+    def rms_deviation_mm(self) -> float: ...
+    @property
+    def mean_signed_deviation_mm(self) -> float: ...
+    @property
+    def max_positive_deviation_mm(self) -> float: ...
+    @property
+    def max_negative_deviation_mm(self) -> float: ...
+    @property
+    def max_abs_deviation_mm(self) -> float: ...
+    @property
+    def print_distortion_mm(self) -> float: ...
+    @property
+    def min_as_built_wall_mm(self) -> float: ...
+    @property
+    def mean_as_built_wall_mm(self) -> float: ...
+    @property
+    def max_as_built_wall_mm(self) -> float: ...
+    @property
+    def oring_glands_compliant(self) -> bool: ...
+    @property
+    def oring_max_deviation_mm(self) -> float: ...
+    @property
+    def aligned_points_m(self) -> list[list[float]]: ...
+    @property
+    def point_deviations_mm(self) -> list[float]: ...
+    @property
+    def point_wall_thickness_mm(self) -> list[float]: ...
+    @property
+    def vertex_deviation_mm(self) -> list[float]: ...
+    @property
+    def tolerance_mm(self) -> float: ...
+    @property
+    def color_scale_mm(self) -> float: ...
+    @property
+    def mesh(self) -> ExtractedMeshProtocol: ...
+    @property
+    def elapsed_ms(self) -> float: ...
+    def to_glb_bytes(self) -> bytes: ...
+    def export_glb(self, path: str | Path) -> int: ...
 
 
 class ExtractedMeshProtocol(Protocol):
@@ -353,20 +412,98 @@ try:
     import polecat_core as _polecat_core
 
     ExtractedMesh: type[ExtractedMeshProtocol] | None = _polecat_core.ExtractedMesh  # type: ignore[attr-defined]
+    MetrologyReport: type[MetrologyReportProtocol] | None = _polecat_core.MetrologyReport  # type: ignore[attr-defined]
     SdfDfmReport: type[SdfDfmReportProtocol] | None = _polecat_core.SdfDfmReport  # type: ignore[attr-defined]
     SdfDiffReport: type[SdfDiffReportProtocol] | None = _polecat_core.SdfDiffReport  # type: ignore[attr-defined]
     SdfNode: _SdfNodeClassProtocol | None = _polecat_core.SdfNode  # type: ignore[attr-defined]
     SparseField: _SparseFieldClassProtocol | None = _polecat_core.SparseField  # type: ignore[attr-defined]
+    _rust_align_scan_to_sdf = _polecat_core.align_scan_to_sdf  # type: ignore[attr-defined]
     _rust_diff_sparse_fields = _polecat_core.diff_sparse_fields  # type: ignore[attr-defined]
+    _rust_perturb_sdf_as_built = _polecat_core.perturb_sdf_as_built  # type: ignore[attr-defined]
     SDF_KERNEL_AVAILABLE: bool = True
 except ImportError:
     ExtractedMesh = None
+    MetrologyReport = None
     SdfDfmReport = None
     SdfDiffReport = None
     SdfNode = None
     SparseField = None
+    _rust_align_scan_to_sdf = None
     _rust_diff_sparse_fields = None
+    _rust_perturb_sdf_as_built = None
     SDF_KERNEL_AVAILABLE = False
+
+
+def align_scan_to_sdf(
+    nominal_field: SparseFieldProtocol,
+    *,
+    scan_points_m: Sequence[Sequence[float]] | None = None,
+    scan_file_path: str | Path | None = None,
+    unit_scale: float = 1.0,
+    oring_glands: Sequence[Sequence[float]] | None = None,
+    max_iters: int = 40,
+    trim_fraction: float = 0.90,
+    initial_centroid_align: bool = True,
+    tolerance_mm: float = 0.05,
+    color_scale_mm: float = 0.50,
+) -> MetrologyReportProtocol:
+    """Register a 3D hardware scan onto ``nominal_field`` via parallel ICP in Rust."""
+    if not SDF_KERNEL_AVAILABLE or _rust_align_scan_to_sdf is None:
+        raise RuntimeError(
+            "polecat_core metrology kernel is not compiled. Run maturin develop --release."
+        )
+    pts_arg = (
+        [[float(p[0]), float(p[1]), float(p[2])] for p in scan_points_m]
+        if scan_points_m is not None
+        else None
+    )
+    glands_arg = (
+        [[float(g[0]), float(g[1]), float(g[2]), float(g[3])] for g in oring_glands]
+        if oring_glands is not None
+        else None
+    )
+    return cast(
+        MetrologyReportProtocol,
+        _rust_align_scan_to_sdf(
+            nominal_field,
+            scan_points_m=pts_arg,
+            scan_file_path=Path(scan_file_path) if scan_file_path is not None else None,
+            unit_scale=float(unit_scale),
+            oring_glands=glands_arg,
+            max_iters=int(max_iters),
+            trim_fraction=float(trim_fraction),
+            initial_centroid_align=bool(initial_centroid_align),
+            tolerance_mm=float(tolerance_mm),
+            color_scale_mm=float(color_scale_mm),
+        ),
+    )
+
+
+def perturb_sdf_as_built(
+    nominal_field: SparseFieldProtocol,
+    aligned_points_m: Sequence[Sequence[float]],
+    signed_deviations_mm: Sequence[float],
+    *,
+    influence_radius_mm: float = 8.0,
+    reinit_iters: int = 4,
+) -> SparseFieldProtocol:
+    """Perturb ``nominal_field`` by measured scan deviations & re-initialize Eikonal distances."""
+    if not SDF_KERNEL_AVAILABLE or _rust_perturb_sdf_as_built is None:
+        raise RuntimeError(
+            "polecat_core metrology kernel is not compiled. Run maturin develop --release."
+        )
+    pts_arg = [[float(p[0]), float(p[1]), float(p[2])] for p in aligned_points_m]
+    devs_arg = [float(d) for d in signed_deviations_mm]
+    return cast(
+        SparseFieldProtocol,
+        _rust_perturb_sdf_as_built(
+            nominal_field,
+            pts_arg,
+            devs_arg,
+            influence_radius_mm=float(influence_radius_mm),
+            reinit_iters=int(reinit_iters),
+        ),
+    )
 
 
 def diff_sparse_fields(

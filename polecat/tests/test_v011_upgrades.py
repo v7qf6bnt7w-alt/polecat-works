@@ -62,7 +62,7 @@ def test_v011_version_and_pure_black_obsidian_theme(
 
     from polecat.gui.main_window import PolecatMainWindow
 
-    assert polecat.__version__ == "1.0.1"
+    assert polecat.__version__ == "1.0.2"
     for token in (
         "#000000",
         "#090909",

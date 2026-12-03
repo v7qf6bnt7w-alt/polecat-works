@@ -241,7 +241,7 @@ export const App: React.FC = () => {
             POLECAT WORKS
           </span>
           <span className="text-[11px] font-telemetry text-slate-400">
-            v1.0.1
+            v1.0.2
           </span>
           <span className="text-xs font-telemetry text-slate-400">
             Cal: {catalog?.active_calibration_version ?? "nominal-v1"}

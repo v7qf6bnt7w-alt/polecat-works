@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Install Ubuntu 26.04 LTS desktop launcher and optional toolchains for Polecat Works v1.0.1
-POLECAT_VERSION="1.0.1"
+# Install Ubuntu 26.04 LTS desktop launcher and optional toolchains for Polecat Works v1.0.2
+POLECAT_VERSION="1.0.2"
 ENABLE_AUTOSTART=0
 BUILD_RUST=0
 SEED_DB=0

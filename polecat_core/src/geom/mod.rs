@@ -4,6 +4,7 @@ pub mod dfm_field;
 pub mod diff;
 pub mod dual_contour;
 pub mod eikonal;
+pub mod metrology;
 pub mod primitives;
 pub mod sparse_grid;
 
@@ -20,6 +21,10 @@ use crate::geom::diff::{SdfDiffReportData, compute_sdf_diff};
 use crate::geom::dual_contour::{ExtractedMeshData, extract_dual_contouring_mesh};
 use crate::geom::eikonal::{
     hollow_body, mean_surface_gradient_norm, offset_shell, reinitialize_eikonal,
+};
+use crate::geom::metrology::{
+    MetrologyReportData, ORingGlandInput, align_scan_to_sdf_impl, build_as_built_sparse_field,
+    load_scan_points_from_file,
 };
 use crate::geom::primitives::{
     BoxPrimitive, Capsule, ConeFrustum, Cylinder, ProfileInterpolation, RevolvedProfile, SdfNode,
@@ -1050,15 +1055,231 @@ pub fn diff_sparse_fields(
     tolerance_mm: f32,
     color_scale_mm: Option<f32>,
 ) -> PySdfDiffReport {
-    let report = py.detach(|| {
-        compute_sdf_diff(
-            &field_rev_a.inner,
-            &field_rev_b.inner,
-            tolerance_mm,
-            color_scale_mm,
-        )
-    });
-    PySdfDiffReport { inner: report }
+        let report = py.detach(|| {
+            compute_sdf_diff(
+                &field_rev_a.inner,
+                &field_rev_b.inner,
+                tolerance_mm,
+                color_scale_mm,
+            )
+        });
+        PySdfDiffReport { inner: report }
+    }
+
+/// Stage 36 3D scan-to-SDF ICP alignment & as-built wall-thickness report.
+#[pyclass(name = "MetrologyReport", frozen)]
+pub struct PyMetrologyReport {
+    pub inner: MetrologyReportData,
+}
+
+#[pymethods]
+impl PyMetrologyReport {
+    #[getter]
+    pub fn icp_iterations(&self) -> usize {
+        self.inner.icp_iterations
+    }
+    #[getter]
+    pub fn icp_converged(&self) -> bool {
+        self.inner.icp_converged
+    }
+    #[getter]
+    pub fn point_count(&self) -> usize {
+        self.inner.point_count
+    }
+    #[getter]
+    pub fn rotation_matrix(&self) -> [[f64; 3]; 3] {
+        self.inner.rotation_matrix
+    }
+    #[getter]
+    pub fn translation_m(&self) -> [f64; 3] {
+        self.inner.translation_m
+    }
+    #[getter]
+    pub fn rms_deviation_mm(&self) -> f64 {
+        self.inner.rms_deviation_mm
+    }
+    #[getter]
+    pub fn mean_signed_deviation_mm(&self) -> f64 {
+        self.inner.mean_signed_deviation_mm
+    }
+    #[getter]
+    pub fn max_positive_deviation_mm(&self) -> f64 {
+        self.inner.max_positive_deviation_mm
+    }
+    #[getter]
+    pub fn max_negative_deviation_mm(&self) -> f64 {
+        self.inner.max_negative_deviation_mm
+    }
+    #[getter]
+    pub fn max_abs_deviation_mm(&self) -> f64 {
+        self.inner.max_abs_deviation_mm
+    }
+    #[getter]
+    pub fn print_distortion_mm(&self) -> f64 {
+        self.inner.print_distortion_mm
+    }
+    #[getter]
+    pub fn min_as_built_wall_mm(&self) -> f64 {
+        self.inner.min_as_built_wall_mm
+    }
+    #[getter]
+    pub fn mean_as_built_wall_mm(&self) -> f64 {
+        self.inner.mean_as_built_wall_mm
+    }
+    #[getter]
+    pub fn max_as_built_wall_mm(&self) -> f64 {
+        self.inner.max_as_built_wall_mm
+    }
+    #[getter]
+    pub fn oring_glands_compliant(&self) -> bool {
+        self.inner.oring_glands_compliant
+    }
+    #[getter]
+    pub fn oring_max_deviation_mm(&self) -> f64 {
+        self.inner.oring_max_deviation_mm
+    }
+    #[getter]
+    pub fn aligned_points_m(&self) -> Vec<[f32; 3]> {
+        self.inner.aligned_points_m.clone()
+    }
+    #[getter]
+    pub fn point_deviations_mm(&self) -> Vec<f32> {
+        self.inner.point_deviations_mm.clone()
+    }
+    #[getter]
+    pub fn point_wall_thickness_mm(&self) -> Vec<f32> {
+        self.inner.point_wall_thickness_mm.clone()
+    }
+    #[getter]
+    pub fn vertex_deviation_mm(&self) -> Vec<f32> {
+        self.inner.vertex_deviation_mm.clone()
+    }
+    #[getter]
+    pub fn tolerance_mm(&self) -> f32 {
+        self.inner.tolerance_mm
+    }
+    #[getter]
+    pub fn color_scale_mm(&self) -> f32 {
+        self.inner.color_scale_mm
+    }
+    #[getter]
+    pub fn mesh(&self) -> PyExtractedMesh {
+        PyExtractedMesh {
+            inner: self.inner.mesh.clone(),
+        }
+    }
+    #[getter]
+    pub fn elapsed_ms(&self) -> f64 {
+        self.inner.elapsed_ms
+    }
+
+    pub fn to_glb_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        let bytes = py.detach(|| self.inner.to_glb_bytes());
+        PyBytes::new(py, &bytes)
+    }
+
+    pub fn export_glb(&self, py: Python<'_>, path: PathBuf) -> PyResult<usize> {
+        py.detach(|| self.inner.export_glb(&path))
+            .map_err(|e| pyo3::exceptions::PyIOError::new_err(e.to_string()))
+    }
+}
+
+/// Align a 3D hardware scan (points or `.stl`/`.ply`/`.xyz` file) onto `nominal_field` via ICP.
+#[pyfunction]
+#[pyo3(signature = (
+    nominal_field,
+    scan_points_m=None,
+    scan_file_path=None,
+    unit_scale=1.0,
+    oring_glands=None,
+    max_iters=40,
+    trim_fraction=0.90,
+    initial_centroid_align=true,
+    tolerance_mm=0.05,
+    color_scale_mm=0.50,
+))]
+#[allow(clippy::too_many_arguments)]
+pub fn align_scan_to_sdf(
+    py: Python<'_>,
+    nominal_field: &PySparseField,
+    scan_points_m: Option<Vec<[f32; 3]>>,
+    scan_file_path: Option<PathBuf>,
+    unit_scale: f32,
+    oring_glands: Option<Vec<[f32; 4]>>,
+    max_iters: usize,
+    trim_fraction: f32,
+    initial_centroid_align: bool,
+    tolerance_mm: f32,
+    color_scale_mm: f32,
+) -> PyResult<PyMetrologyReport> {
+    let points = if let Some(pts) = scan_points_m {
+        pts
+    } else if let Some(path) = scan_file_path {
+        py.detach(|| load_scan_points_from_file(&path, unit_scale))
+            .map_err(pyo3::exceptions::PyValueError::new_err)?
+    } else {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "Provide either scan_points_m or scan_file_path",
+        ));
+    };
+
+    let glands: Vec<ORingGlandInput> = oring_glands
+        .unwrap_or_default()
+        .into_iter()
+        .map(|g| ORingGlandInput {
+            z_center_m: g[0],
+            nominal_depth_mm: g[1],
+            nominal_width_mm: g[2],
+            tolerance_mm: g[3],
+        })
+        .collect();
+
+    let report = py
+        .detach(|| {
+            align_scan_to_sdf_impl(
+                &nominal_field.inner,
+                &points,
+                &glands,
+                max_iters,
+                trim_fraction,
+                initial_centroid_align,
+                tolerance_mm,
+                color_scale_mm,
+            )
+        })
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    Ok(PyMetrologyReport { inner: report })
+}
+
+/// Perturb `nominal_field` using aligned scan deviations and re-initialize Eikonal distances.
+#[pyfunction]
+#[pyo3(signature = (
+    nominal_field,
+    aligned_points_m,
+    signed_deviations_mm,
+    influence_radius_mm=8.0,
+    reinit_iters=4,
+))]
+pub fn perturb_sdf_as_built(
+    py: Python<'_>,
+    nominal_field: &PySparseField,
+    aligned_points_m: Vec<[f32; 3]>,
+    signed_deviations_mm: Vec<f32>,
+    influence_radius_mm: f32,
+    reinit_iters: usize,
+) -> PyResult<PySparseField> {
+    let inner = py
+        .detach(|| {
+            build_as_built_sparse_field(
+                &nominal_field.inner,
+                &aligned_points_m,
+                &signed_deviations_mm,
+                influence_radius_mm,
+                reinit_iters,
+            )
+        })
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    Ok(PySparseField { inner })
 }
 
 /// Closed-form variable-pitch helical regenerative cooling channels + annular manifolds.

@@ -1,13 +1,8 @@
-"""Interactive 3D VTK / PyVistaQt CAD & FEA inspection viewport for Polecat Works v1.0.1.
+"""Interactive 3D VTK / PyVistaQt CAD & FEA inspection viewport for Polecat Works v1.0.2.
 
-Supports four selectable engineering visualization modes on a pure-black ``#000000``
-canvas with subtle ``#1F1F1F`` reference grid lines:
-    1. ``assembly`` - Independent named PyVista actors for Casing (35% default
-       X-Ray ghost opacity), Thermal Liner, Propellant Grain Segments, De Laval
-       Nozzle, Forward Bulkhead, and Aft Retaining Ring with crisp feature edges.
-    2. ``stress`` - 3D Von Mises stress heatmap (``S_vm`` scalar bar in MPa).
-    3. ``thermal`` - Transient thermal-soak temperature field (``T`` scalar bar in K).
-    4. ``topology`` - 3-Zone BESO topology-optimized structural hardware mesh.
+Supports selectable engineering visualization modes on a pure-black ``#000000``
+canvas with ``#1F1F1F`` reference grid lines, camera pose preservation across
+tabs & sliders, depth-peeled X-Ray casing transparency, and longitudinal slicing.
 """
 
 from __future__ import annotations
@@ -21,15 +16,16 @@ from typing import Any, Final, Literal
 import numpy as np
 import pyvista as pv
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QButtonGroup,
     QCheckBox,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QSlider,
+    QTabBar,
     QVBoxLayout,
     QWidget,
 )
@@ -46,6 +42,7 @@ from polecat.cam.toolpath_compiler import CamOverlayBundle, build_cam_overlay_bu
 from polecat.config import DesignRequirements, MaterialId, PropellantId
 from polecat.geom_sdf import (
     ExtractedMeshProtocol,
+    MetrologyReportProtocol,
     SdfDfmReportProtocol,
     SdfDiffReportProtocol,
     extracted_mesh_to_numpy,
@@ -76,6 +73,7 @@ type ViewportMode = Literal[
     "overhang",
     "cam_toolpath",
     "revision_diff",
+    "as_built_metrology",
 ]
 VIEWPORT_MODES: Final[tuple[ViewportMode, ...]] = (
     "assembly",
@@ -87,6 +85,7 @@ VIEWPORT_MODES: Final[tuple[ViewportMode, ...]] = (
     "overhang",
     "cam_toolpath",
     "revision_diff",
+    "as_built_metrology",
 )
 
 ASSEMBLY_PART_ORDER: Final[tuple[str, ...]] = (
@@ -129,14 +128,21 @@ class Polecat3DViewport(QWidget):
         self._overhang_severities: list[float] | None = None
         self._cam_overlay_bundle: CamOverlayBundle | None = None
         self._revision_diff_report: SdfDiffReportProtocol | None = None
+        self._metrology_report: MetrologyReportProtocol | None = None
+        self._metrology_certificate: object | None = None
         self._native_fea_vtk_path: Path | None = None
         self._topology_stl_path: Path | None = None
         self._offscreen = _is_offscreen_qt()
         self._plotter: Any
         self._rendered_actors: dict[str, dict[str, Any]] = {}
+        self._actor_handles: dict[str, Any] = {}
+        self._has_initial_camera: bool = False
+        self._saved_camera: Any = None
+        self._depth_peeling_enabled: bool = False
 
         self._casing_opacity_pct: int = 35
         self._section_slice_pct: int = 0
+        self._section_slice_axis: Literal["XY", "XZ"] = "XZ"
         self._explode_pct: int = 0
         self._stage1_opacity_pct: int = 45
         self._interstage_opacity_pct: int = 100
@@ -148,16 +154,18 @@ class Polecat3DViewport(QWidget):
         root_layout.setContentsMargins(6, 6, 6, 6)
         root_layout.setSpacing(6)
 
-        # Top mode switcher bar
+        # Top mode switcher bar with scrollable non-eliding QTabBar + Reset View (R)
         toolbar = QHBoxLayout()
-        title_lbl = QLabel("3D CAD Assembly & CalculiX FEA Viewport")
+        toolbar.setSpacing(6)
+        title_lbl = QLabel("3D CAD & FEA Viewport")
         title_lbl.setStyleSheet("color: #FFFFFF; font-weight: 700; font-size: 13px;")
         toolbar.addWidget(title_lbl)
-        toolbar.addStretch(1)
 
-        self._btn_group = QButtonGroup(self)
-        self._btn_group.setExclusive(True)
-        self._mode_buttons: dict[ViewportMode, QPushButton] = {}
+        self.mode_tab_bar = QTabBar(self)
+        self.mode_tab_bar.setUsesScrollButtons(True)
+        self.mode_tab_bar.setElideMode(Qt.TextElideMode.ElideNone)
+        self.mode_tab_bar.setExpanding(False)
+        self.mode_tab_bar.setDrawBase(False)
         mode_labels: tuple[tuple[ViewportMode, str], ...] = (
             ("assembly", "CAD Assembly"),
             ("stress", "Von Mises (MPa)"),
@@ -168,22 +176,22 @@ class Polecat3DViewport(QWidget):
             ("overhang", "DFM Overhang"),
             ("cam_toolpath", "CAM & Toolpath"),
             ("revision_diff", "3D Diff"),
+            ("as_built_metrology", "As-Built Metrology"),
         )
-        for mode_key, label_txt in mode_labels:
-            btn = QPushButton(label_txt)
-            btn.setCheckable(True)
-            btn.setChecked(mode_key == self._active_mode)
-            if mode_key == "voxel_regen":
-                btn.clicked.connect(lambda _checked=False: self._on_voxel_regen_button_clicked())
-            elif mode_key == "overhang":
-                btn.clicked.connect(lambda _checked=False: self._on_overhang_button_clicked())
-            elif mode_key == "cam_toolpath":
-                btn.clicked.connect(lambda _checked=False: self._on_cam_toolpath_button_clicked())
-            else:
-                btn.clicked.connect(lambda _checked=False, m=mode_key: self.set_view_mode(m))
-            self._btn_group.addButton(btn)
-            self._mode_buttons[mode_key] = btn
-            toolbar.addWidget(btn)
+        self._tab_modes: tuple[ViewportMode, ...] = tuple(k for k, _ in mode_labels)
+        for _mode_key, label_txt in mode_labels:
+            self.mode_tab_bar.addTab(label_txt)
+        self.mode_tab_bar.setCurrentIndex(0)
+        self.mode_tab_bar.currentChanged.connect(self._on_mode_tab_changed)
+        toolbar.addWidget(self.mode_tab_bar, stretch=1)
+
+        self.reset_view_button = QPushButton("Reset View (R)")
+        self.reset_view_button.setToolTip("Fit and reset the 3D camera framing (shortcut: R)")
+        self.reset_view_button.clicked.connect(self.reset_camera_view)
+        toolbar.addWidget(self.reset_view_button)
+
+        self._reset_shortcut = QShortcut(QKeySequence("R"), self)
+        self._reset_shortcut.activated.connect(self.reset_camera_view)
 
         root_layout.addLayout(toolbar)
 
@@ -207,7 +215,7 @@ class Polecat3DViewport(QWidget):
         sliders_row.addWidget(self.casing_opacity_slider, stretch=1)
         sliders_row.addWidget(self.casing_opacity_label)
 
-        # 2. Axial Cross-Section Slicer
+        # 2. Longitudinal Section Slicer + Slice Axis Toggle (XZ | XY)
         sliders_row.addWidget(QLabel("Section Slice:"))
         self.section_slider = QSlider(Qt.Orientation.Horizontal)
         self.section_slider.setRange(0, 100)
@@ -216,6 +224,13 @@ class Polecat3DViewport(QWidget):
         self.section_slider.valueChanged.connect(self.set_section_slice_pct)
         sliders_row.addWidget(self.section_slider, stretch=1)
         sliders_row.addWidget(self.section_slice_label)
+
+        self.slice_axis_combo = QComboBox(self)
+        self.slice_axis_combo.addItems(["XZ", "XY"])
+        self.slice_axis_combo.setCurrentText("XZ")
+        self.slice_axis_combo.setToolTip("Longitudinal cross-section cutting plane orientation")
+        self.slice_axis_combo.currentTextChanged.connect(self.set_section_slice_axis)
+        sliders_row.addWidget(self.slice_axis_combo)
 
         # 3. Exploded View Slider
         sliders_row.addWidget(QLabel("Explode:"))
@@ -308,6 +323,27 @@ class Polecat3DViewport(QWidget):
             root_layout.addWidget(interactor.interactor, stretch=1)
 
         self._plotter.set_background(PURE_BLACK)
+        with contextlib.suppress(Exception):
+            self._plotter.enable_depth_peeling(number_of_peels=4, occlusion_ratio=0.0)
+            self._depth_peeling_enabled = True
+
+    @property
+    def depth_peeling_enabled(self) -> bool:
+        return self._depth_peeling_enabled
+
+    @property
+    def section_slice_axis(self) -> Literal["XY", "XZ"]:
+        return self._section_slice_axis
+
+    def reset_camera_view(self) -> None:
+        """Fit the 3D scene bounds into the camera viewport on explicit user request."""
+        if self._plotter is None:
+            return
+        with contextlib.suppress(Exception):
+            self._plotter.reset_camera()
+            self._saved_camera = self._plotter.camera_position
+            self._has_initial_camera = True
+            self._plotter.render()
 
     @property
     def active_mode(self) -> ViewportMode:
@@ -333,7 +369,35 @@ class Polecat3DViewport(QWidget):
             self.casing_opacity_slider.setValue(clamped)
             self.casing_opacity_slider.blockSignals(False)
         self.casing_opacity_label.setText(f"{clamped}%")
-        self._render_current_scene()
+
+        opacity = max(0.0, min(1.0, clamped / 100.0))
+        if self._active_mode == "assembly":
+            outer_names = ("part_casing", "part_outer_cowl", "part_regen_chamber")
+            updated_any = False
+            for aname in outer_names:
+                actor = self._actor_handles.get(aname)
+                if actor is not None:
+                    with contextlib.suppress(Exception):
+                        actor.GetProperty().SetOpacity(opacity)
+                        actor.Modified()
+                    if aname in self._rendered_actors:
+                        self._rendered_actors[aname]["opacity"] = opacity
+                    updated_any = True
+            if updated_any:
+                if self._plotter is not None:
+                    with contextlib.suppress(Exception):
+                        self._plotter.render()
+                return
+        self._render_current_scene(reset_camera=False)
+
+    def set_section_slice_axis(self, axis: str) -> None:
+        norm_axis: Literal["XY", "XZ"] = "XY" if axis.upper() == "XY" else "XZ"
+        self._section_slice_axis = norm_axis
+        if self.slice_axis_combo.currentText() != norm_axis:
+            self.slice_axis_combo.blockSignals(True)
+            self.slice_axis_combo.setCurrentText(norm_axis)
+            self.slice_axis_combo.blockSignals(False)
+        self._render_current_scene(reset_camera=False)
 
     def set_section_slice_pct(self, pct: int) -> None:
         clamped = max(0, min(100, int(pct)))
@@ -343,7 +407,7 @@ class Polecat3DViewport(QWidget):
             self.section_slider.setValue(clamped)
             self.section_slider.blockSignals(False)
         self.section_slice_label.setText("Off" if clamped == 0 else f"{clamped}%")
-        self._render_current_scene()
+        self._render_current_scene(reset_camera=False)
 
     def set_explode_pct(self, pct: int) -> None:
         clamped = max(0, min(100, int(pct)))
@@ -409,6 +473,7 @@ class Polecat3DViewport(QWidget):
     def load_full_stack_bundle(self, bundle: FullStackMeshBundle) -> None:
         """Load a 2-stage Booster + Interstage + Sustainer + Nosecone stack and switch mode."""
         self._full_stack_bundle = bundle
+        self._has_initial_camera = False
         self.set_view_mode("multistage")
 
     def load_regen_tpms_preview_preset(
@@ -470,6 +535,17 @@ class Polecat3DViewport(QWidget):
         self._revision_diff_report = diff_report
         self.set_view_mode("revision_diff")
 
+    def load_as_built_metrology(
+        self,
+        report: MetrologyReportProtocol,
+        *,
+        certificate: object | None = None,
+    ) -> None:
+        """Load Stage 36 scan-vs-CAD metrology heatmap and switch to ``as_built_metrology``."""
+        self._metrology_report = report
+        self._metrology_certificate = certificate
+        self.set_view_mode("as_built_metrology")
+
     def _on_cam_toolpath_button_clicked(self) -> None:
         if self._cam_overlay_bundle is None:
             sol = solve_ballistics_1d(
@@ -490,14 +566,33 @@ class Polecat3DViewport(QWidget):
         else:
             self.set_view_mode("cam_toolpath")
 
+    def _on_mode_tab_changed(self, idx: int) -> None:
+        if idx < 0 or idx >= len(self._tab_modes):
+            return
+        mode = self._tab_modes[idx]
+        if mode == self._active_mode:
+            return
+        if mode == "voxel_regen":
+            self._on_voxel_regen_button_clicked()
+        elif mode == "overhang":
+            self._on_overhang_button_clicked()
+        elif mode == "cam_toolpath":
+            self._on_cam_toolpath_button_clicked()
+        else:
+            self.set_view_mode(mode)
+
     def set_view_mode(self, mode: ViewportMode) -> None:
-        """Switch the active 3D viewport mode and re-render the current mesh bundle."""
+        """Switch the active 3D viewport mode while preserving current camera pose."""
         if mode not in VIEWPORT_MODES:
             raise ValueError(f"Unsupported viewport mode: {mode!r}")
         self._active_mode = mode
-        for m_key, btn in self._mode_buttons.items():
-            btn.setChecked(m_key == mode)
-        self._render_current_scene()
+        if mode in self._tab_modes:
+            target_idx = self._tab_modes.index(mode)
+            if self.mode_tab_bar.currentIndex() != target_idx:
+                self.mode_tab_bar.blockSignals(True)
+                self.mode_tab_bar.setCurrentIndex(target_idx)
+                self.mode_tab_bar.blockSignals(False)
+        self._render_current_scene(reset_camera=False)
         self.modeChanged.emit(mode)
 
     def load_mesh_bundle(
@@ -506,12 +601,13 @@ class Polecat3DViewport(QWidget):
         *,
         topology_stl_path: str | os.PathLike[str] | None = None,
     ) -> None:
-        """Load an :class:`ExportedMeshBundle` (and optional topology ``.stl``) into VTK."""
+        """Load an :class:`ExportedMeshBundle` and frame the new geometry in the 3D view."""
         self._mesh_bundle = bundle
         self._native_fea_vtk_path = None
         if topology_stl_path is not None and Path(topology_stl_path).is_file():
             self._topology_stl_path = Path(topology_stl_path)
-        self._render_current_scene()
+        self._has_initial_camera = False
+        self._render_current_scene(reset_camera=True)
 
     def load_native_fea_vtk(
         self,
@@ -554,11 +650,27 @@ class Polecat3DViewport(QWidget):
     ) -> pv.DataSet | None:
         if self._section_slice_pct <= 0:
             return mesh
-        y_span = max(1.0e-3, bounds[3] - bounds[2])
-        # Map 1%..100% smoothly across [-0.48*y_span, +0.48*y_span]; 50% cuts y=0 centerline
+        dx = max(1.0e-3, bounds[1] - bounds[0])
+        dy = max(1.0e-3, bounds[3] - bounds[2])
+        dz = max(1.0e-3, bounds[5] - bounds[4])
+        # Determine longitudinal thrust axis (longest span: Z for vertical assemblies, X otherwise)
+        thrust_is_z = dz >= dx and dz >= dy
         t = (self._section_slice_pct - 50) / 50.0
-        y_cut = -0.48 * y_span * t
-        clipped = mesh.clip(normal="y", origin=(0.0, y_cut, 0.0), invert=False)
+        if thrust_is_z:
+            if self._section_slice_axis == "XZ":
+                normal: tuple[float, float, float] = (0.0, 1.0, 0.0)
+                origin: tuple[float, float, float] = (0.0, -0.48 * dy * t, 0.0)
+            else:
+                normal = (1.0, 0.0, 0.0)
+                origin = (-0.48 * dx * t, 0.0, 0.0)
+        elif self._section_slice_axis == "XZ":
+            normal = (0.0, 1.0, 0.0)
+            origin = (0.0, -0.48 * dy * t, 0.0)
+        else:
+            normal = (0.0, 0.0, 1.0)
+            origin = (0.0, 0.0, -0.48 * dz * t)
+
+        clipped = mesh.clip(normal=normal, origin=origin, invert=False)
         if clipped is None or clipped.n_points == 0 or clipped.n_cells == 0:
             return None
         return clipped
@@ -940,39 +1052,99 @@ class Polecat3DViewport(QWidget):
             "volume_delta_cm3": float(rep.volume_delta_cm3),
         }
 
-    def _render_current_scene(self) -> None:
+    def _render_as_built_metrology_scene(self) -> None:
+        if self._metrology_report is None:
+            return
+        rep = self._metrology_report
+        pdata = self._extracted_mesh_to_pyvista(rep.mesh)
+        if pdata.n_points == 0:
+            return
+        devs = np.asarray(rep.vertex_deviation_mm, dtype=np.float64)
+        pdata.point_data["as_built_dev_mm"] = devs
+        bnds = tuple(float(v) for v in pdata.bounds)
+        self._add_reference_grid(bnds)  # type: ignore[arg-type]
+        clipped = self._apply_clip_if_active(pdata, bnds)  # type: ignore[arg-type]
+        if clipped is None:
+            return
+        lim = max(0.25, float(rep.color_scale_mm))
+        actor = self._plotter.add_mesh(
+            clipped,
+            scalars="as_built_dev_mm",
+            clim=[-lim, lim],
+            cmap="coolwarm",
+            smooth_shading=True,
+            show_edges=True,
+            edge_color=VIEWPORT_EDGE_COLOR,
+            scalar_bar_args={
+                "title": "As-Built Scan Deviation [mm]",
+                "color": "#F5F5F5",
+            },
+            name="as_built_metrology_mesh",
+        )
+        self._actor_handles["as_built_metrology_mesh"] = actor
+        self._rendered_actors["as_built_metrology_mesh"] = {
+            "n_points": int(clipped.n_points),
+            "clipped": self._section_slice_pct > 0,
+            "rms_deviation_mm": float(rep.rms_deviation_mm),
+            "min_as_built_wall_mm": float(rep.min_as_built_wall_mm),
+            "oring_glands_compliant": bool(rep.oring_glands_compliant),
+        }
+
+        if rep.aligned_points_m:
+            pts_np = np.asarray(rep.aligned_points_m, dtype=np.float64)
+            step = max(1, len(pts_np) // 2500)
+            cloud = pv.PolyData(pts_np[::step])
+            pts_actor = self._plotter.add_mesh(
+                cloud,
+                color="#38BDF8",
+                point_size=3.5,
+                render_points_as_spheres=False,
+                name="as_built_scan_points",
+            )
+            self._actor_handles["as_built_scan_points"] = pts_actor
+            self._rendered_actors["as_built_scan_points"] = {
+                "n_points": int(cloud.n_points),
+                "color": "#38BDF8",
+            }
+
+    def _current_slice_normal_label(
+        self, bounds: tuple[float, float, float, float, float, float]
+    ) -> tuple[float, float, float]:
+        dx = max(1.0e-3, bounds[1] - bounds[0])
+        dy = max(1.0e-3, bounds[3] - bounds[2])
+        dz = max(1.0e-3, bounds[5] - bounds[4])
+        thrust_is_z = dz >= dx and dz >= dy
+        if thrust_is_z:
+            return (0.0, 1.0, 0.0) if self._section_slice_axis == "XZ" else (1.0, 0.0, 0.0)
+        return (0.0, 1.0, 0.0) if self._section_slice_axis == "XZ" else (0.0, 0.0, 1.0)
+
+    def _render_current_scene(self, *, reset_camera: bool = False) -> None:
         if self._plotter is None:
             return
+
+        saved_cam: Any = None
+        if not reset_camera and self._has_initial_camera:
+            with contextlib.suppress(Exception):
+                saved_cam = self._plotter.camera_position
+
         self._plotter.clear()
         self._plotter.set_background(PURE_BLACK)
         self._rendered_actors.clear()
+        self._actor_handles.clear()
 
         if self._active_mode == "multistage":
             self._render_multistage_scene()
-            self._plotter.reset_camera()
-            return
-
-        if self._active_mode == "voxel_regen":
+        elif self._active_mode == "voxel_regen":
             self._render_voxel_regen_scene()
-            self._plotter.reset_camera()
-            return
-
-        if self._active_mode == "overhang":
+        elif self._active_mode == "overhang":
             self._render_overhang_scene()
-            self._plotter.reset_camera()
-            return
-
-        if self._active_mode == "cam_toolpath":
+        elif self._active_mode == "cam_toolpath":
             self._render_cam_toolpath_scene()
-            self._plotter.reset_camera()
-            return
-
-        if self._active_mode == "revision_diff":
+        elif self._active_mode == "revision_diff":
             self._render_revision_diff_scene()
-            self._plotter.reset_camera()
-            return
-
-        if self._active_mode in ("stress", "thermal") and self._native_fea_vtk_path is not None:
+        elif self._active_mode == "as_built_metrology":
+            self._render_as_built_metrology_scene()
+        elif self._active_mode in ("stress", "thermal") and self._native_fea_vtk_path is not None:
             if self._native_fea_vtk_path.is_file():
                 mesh = pv.read(str(self._native_fea_vtk_path))
                 bnds = tuple(float(v) for v in mesh.bounds)
@@ -985,7 +1157,7 @@ class Polecat3DViewport(QWidget):
                             if "von_mises_mpa" in clipped.point_data
                             else "von_mises_pa"
                         )
-                        self._plotter.add_mesh(
+                        actor = self._plotter.add_mesh(
                             clipped,
                             scalars=scalars,
                             cmap="turbo",
@@ -996,13 +1168,14 @@ class Polecat3DViewport(QWidget):
                             },
                             name="stress_field",
                         )
+                        self._actor_handles["stress_field"] = actor
                         self._rendered_actors["stress_field"] = {
                             "n_points": int(clipped.n_points),
                             "clipped": self._section_slice_pct > 0,
                             "source": "native_voxel_fem",
                         }
                     else:
-                        self._plotter.add_mesh(
+                        actor = self._plotter.add_mesh(
                             clipped,
                             scalars="temp_k",
                             cmap="inferno",
@@ -1010,155 +1183,194 @@ class Polecat3DViewport(QWidget):
                             scalar_bar_args={"title": "Temperature T [K]", "color": "#F5F5F5"},
                             name="thermal_field",
                         )
+                        self._actor_handles["thermal_field"] = actor
                         self._rendered_actors["thermal_field"] = {
                             "n_points": int(clipped.n_points),
                             "clipped": self._section_slice_pct > 0,
                             "source": "native_voxel_fem",
                         }
-            self._plotter.reset_camera()
-            return
-
-        if self._mesh_bundle is None:
-            return
-
-        if self._active_mode == "assembly":
-            loaded_meshes: dict[str, pv.DataSet] = {}
-            all_bounds: list[tuple[float, float, float, float, float, float]] = []
-            for part_name in ASSEMBLY_PART_ORDER:
-                stl_path = self._mesh_bundle.stl_paths.get(part_name)
-                if stl_path is None or not stl_path.is_file():
-                    continue
-                pmesh = pv.read(str(stl_path))
-                loaded_meshes[part_name] = pmesh
-                all_bounds.append(tuple(float(v) for v in pmesh.bounds))  # type: ignore[arg-type]
-
-            if not all_bounds:
-                return
-
-            global_bounds = (
-                min(b[0] for b in all_bounds),
-                max(b[1] for b in all_bounds),
-                min(b[2] for b in all_bounds),
-                max(b[3] for b in all_bounds),
-                min(b[4] for b in all_bounds),
-                max(b[5] for b in all_bounds),
-            )
-            self._add_reference_grid(global_bounds)
-
-            motor_span_z = max(0.05, global_bounds[5] - global_bounds[4])
-            explode_frac = self._explode_pct / 100.0
-
-            for part_name in ASSEMBLY_PART_ORDER:
-                if not self._part_visibility.get(part_name, True):
-                    continue
-                part_mesh = loaded_meshes.get(part_name)
-                if part_mesh is None:
-                    continue
-
-                dz = explode_frac * motor_span_z * _EXPLODE_AXIAL_FACTORS.get(part_name, 0.0)
-                active_mesh: pv.DataSet = (
-                    part_mesh.translate((0.0, 0.0, dz), inplace=False)
-                    if abs(dz) > 1.0e-9
-                    else part_mesh.copy()
-                )
-                clipped_mesh = self._apply_clip_if_active(active_mesh, global_bounds)
-                if clipped_mesh is None:
-                    continue
-
-                opacity = (
-                    max(0.0, min(1.0, self._casing_opacity_pct / 100.0))
-                    if part_name == "casing"
-                    else 1.0
-                )
-                color_hex = ASSEMBLY_PART_COLORS[part_name]
-                actor_name = f"part_{part_name}"
-                self._plotter.add_mesh(
-                    clipped_mesh,
-                    color=color_hex,
-                    opacity=opacity,
-                    show_edges=True,
-                    edge_color=VIEWPORT_EDGE_COLOR,
-                    smooth_shading=True,
-                    specular=0.45,
-                    label=ASSEMBLY_PART_LABELS[part_name],
-                    name=actor_name,
-                )
-                self._rendered_actors[actor_name] = {
-                    "part_key": part_name,
-                    "color": color_hex,
-                    "opacity": opacity,
-                    "translation_z_m": dz,
-                    "clipped": self._section_slice_pct > 0,
-                    "n_points": int(clipped_mesh.n_points),
+        elif self._mesh_bundle is not None:
+            if self._active_mode == "assembly":
+                # Preserve ASSEMBLY_PART_ORDER first, then include non-solid parts
+                extra_palette: dict[str, str] = {
+                    "outer_cowl": "#8E959E",
+                    "central_spike": "#D97706",
+                    "spike_channels": "#38BDF8",
+                    "coax_return": "#0EA5E9",
+                    "regen_chamber": "#D97706",
+                    "cooling_channels": "#38BDF8",
+                    "injector_plate": "#CBD5E1",
+                    "fuel_grain": "#DC2626",
                 }
-        elif self._active_mode == "stress":
-            if self._mesh_bundle.vtk_path.is_file():
-                mesh = pv.read(str(self._mesh_bundle.vtk_path))
-                bnds = tuple(float(v) for v in mesh.bounds)
-                self._add_reference_grid(bnds)  # type: ignore[arg-type]
-                clipped = self._apply_clip_if_active(mesh, bnds)  # type: ignore[arg-type]
-                if clipped is not None:
-                    scalars = (
-                        "von_mises_mpa" if "von_mises_mpa" in clipped.point_data else "von_mises_pa"
-                    )
-                    self._plotter.add_mesh(
-                        clipped,
-                        scalars=scalars,
-                        cmap="turbo",
-                        smooth_shading=True,
-                        scalar_bar_args={"title": "Von Mises S_vm [MPa]", "color": "#F5F5F5"},
-                        name="stress_field",
-                    )
-                    self._rendered_actors["stress_field"] = {
-                        "n_points": int(clipped.n_points),
-                        "clipped": self._section_slice_pct > 0,
-                    }
-        elif self._active_mode == "thermal":
-            if self._mesh_bundle.vtk_path.is_file():
-                mesh = pv.read(str(self._mesh_bundle.vtk_path))
-                bnds = tuple(float(v) for v in mesh.bounds)
-                self._add_reference_grid(bnds)  # type: ignore[arg-type]
-                clipped = self._apply_clip_if_active(mesh, bnds)  # type: ignore[arg-type]
-                if clipped is not None:
-                    self._plotter.add_mesh(
-                        clipped,
-                        scalars="temp_k",
-                        cmap="inferno",
-                        smooth_shading=True,
-                        scalar_bar_args={"title": "Temperature T [K]", "color": "#F5F5F5"},
-                        name="thermal_field",
-                    )
-                    self._rendered_actors["thermal_field"] = {
-                        "n_points": int(clipped.n_points),
-                        "clipped": self._section_slice_pct > 0,
-                    }
-        elif self._active_mode == "topology":
-            topo_path = self._topology_stl_path
-            if topo_path is None or not topo_path.is_file():
-                topo_path = self._mesh_bundle.stl_paths.get("forward_bulkhead")
-            if topo_path is not None and topo_path.is_file():
-                mesh = pv.read(str(topo_path))
-                bnds = tuple(float(v) for v in mesh.bounds)
-                self._add_reference_grid(bnds)  # type: ignore[arg-type]
-                clipped = self._apply_clip_if_active(mesh, bnds)  # type: ignore[arg-type]
-                if clipped is not None:
-                    clipped.point_data["z_mm"] = np.asarray(clipped.points[:, 2]) * 1.0e3
-                    self._plotter.add_mesh(
-                        clipped,
-                        scalars="z_mm",
-                        cmap="inferno",
-                        smooth_shading=True,
-                        show_edges=True,
-                        edge_color=VIEWPORT_EDGE_COLOR,
-                        scalar_bar_args={"title": "Topology Z [mm]", "color": "#F5F5F5"},
-                        name="topology_mesh",
-                    )
-                    self._rendered_actors["topology_mesh"] = {
-                        "n_points": int(clipped.n_points),
-                        "clipped": self._section_slice_pct > 0,
-                    }
+                ordered_parts: list[str] = [
+                    p for p in ASSEMBLY_PART_ORDER if p in self._mesh_bundle.stl_paths
+                ]
+                for p in self._mesh_bundle.stl_paths:
+                    if p not in ordered_parts:
+                        ordered_parts.append(p)
 
-        self._plotter.reset_camera()
+                loaded_meshes: dict[str, pv.DataSet] = {}
+                all_bounds: list[tuple[float, float, float, float, float, float]] = []
+                for part_name in ordered_parts:
+                    stl_path = self._mesh_bundle.stl_paths.get(part_name)
+                    if stl_path is None or not stl_path.is_file():
+                        continue
+                    pmesh = pv.read(str(stl_path))
+                    loaded_meshes[part_name] = pmesh
+                    all_bounds.append(tuple(float(v) for v in pmesh.bounds))  # type: ignore[arg-type]
+
+                if all_bounds:
+                    global_bounds = (
+                        min(b[0] for b in all_bounds),
+                        max(b[1] for b in all_bounds),
+                        min(b[2] for b in all_bounds),
+                        max(b[3] for b in all_bounds),
+                        min(b[4] for b in all_bounds),
+                        max(b[5] for b in all_bounds),
+                    )
+                    self._add_reference_grid(global_bounds)
+                    slice_norm = self._current_slice_normal_label(global_bounds)
+                    motor_span_z = max(0.05, global_bounds[5] - global_bounds[4])
+                    explode_frac = self._explode_pct / 100.0
+                    outer_xray_parts = {"casing", "outer_cowl", "regen_chamber"}
+
+                    for part_name in ordered_parts:
+                        if not self._part_visibility.get(part_name, True):
+                            continue
+                        part_mesh = loaded_meshes.get(part_name)
+                        if part_mesh is None:
+                            continue
+
+                        dz = (
+                            explode_frac * motor_span_z * _EXPLODE_AXIAL_FACTORS.get(part_name, 0.0)
+                        )
+                        active_mesh: pv.DataSet = (
+                            part_mesh.translate((0.0, 0.0, dz), inplace=False)
+                            if abs(dz) > 1.0e-9
+                            else part_mesh.copy()
+                        )
+                        clipped_mesh = self._apply_clip_if_active(active_mesh, global_bounds)
+                        if clipped_mesh is None:
+                            continue
+
+                        opacity = (
+                            max(0.0, min(1.0, self._casing_opacity_pct / 100.0))
+                            if part_name in outer_xray_parts
+                            else 1.0
+                        )
+                        color_hex = ASSEMBLY_PART_COLORS.get(
+                            part_name, extra_palette.get(part_name, "#9CA3AF")
+                        )
+                        actor_name = f"part_{part_name}"
+                        actor = self._plotter.add_mesh(
+                            clipped_mesh,
+                            color=color_hex,
+                            opacity=opacity,
+                            show_edges=True,
+                            edge_color=VIEWPORT_EDGE_COLOR,
+                            smooth_shading=True,
+                            specular=0.45,
+                            label=ASSEMBLY_PART_LABELS.get(
+                                part_name, part_name.replace("_", " ").title()
+                            ),
+                            name=actor_name,
+                        )
+                        self._actor_handles[actor_name] = actor
+                        self._rendered_actors[actor_name] = {
+                            "part_key": part_name,
+                            "color": color_hex,
+                            "opacity": opacity,
+                            "translation_z_m": dz,
+                            "clipped": self._section_slice_pct > 0,
+                            "slice_axis": self._section_slice_axis,
+                            "slice_normal": slice_norm,
+                            "n_points": int(clipped_mesh.n_points),
+                        }
+            elif self._active_mode == "stress":
+                if self._mesh_bundle.vtk_path.is_file():
+                    mesh = pv.read(str(self._mesh_bundle.vtk_path))
+                    bnds = tuple(float(v) for v in mesh.bounds)
+                    self._add_reference_grid(bnds)  # type: ignore[arg-type]
+                    clipped = self._apply_clip_if_active(mesh, bnds)  # type: ignore[arg-type]
+                    if clipped is not None:
+                        scalars = (
+                            "von_mises_mpa"
+                            if "von_mises_mpa" in clipped.point_data
+                            else "von_mises_pa"
+                        )
+                        actor = self._plotter.add_mesh(
+                            clipped,
+                            scalars=scalars,
+                            cmap="turbo",
+                            smooth_shading=True,
+                            scalar_bar_args={"title": "Von Mises S_vm [MPa]", "color": "#F5F5F5"},
+                            name="stress_field",
+                        )
+                        self._actor_handles["stress_field"] = actor
+                        self._rendered_actors["stress_field"] = {
+                            "n_points": int(clipped.n_points),
+                            "clipped": self._section_slice_pct > 0,
+                        }
+            elif self._active_mode == "thermal":
+                if self._mesh_bundle.vtk_path.is_file():
+                    mesh = pv.read(str(self._mesh_bundle.vtk_path))
+                    bnds = tuple(float(v) for v in mesh.bounds)
+                    self._add_reference_grid(bnds)  # type: ignore[arg-type]
+                    clipped = self._apply_clip_if_active(mesh, bnds)  # type: ignore[arg-type]
+                    if clipped is not None:
+                        actor = self._plotter.add_mesh(
+                            clipped,
+                            scalars="temp_k",
+                            cmap="inferno",
+                            smooth_shading=True,
+                            scalar_bar_args={"title": "Temperature T [K]", "color": "#F5F5F5"},
+                            name="thermal_field",
+                        )
+                        self._actor_handles["thermal_field"] = actor
+                        self._rendered_actors["thermal_field"] = {
+                            "n_points": int(clipped.n_points),
+                            "clipped": self._section_slice_pct > 0,
+                        }
+            elif self._active_mode == "topology":
+                topo_path = self._topology_stl_path
+                if topo_path is None or not topo_path.is_file():
+                    topo_path = self._mesh_bundle.stl_paths.get("forward_bulkhead")
+                if topo_path is not None and topo_path.is_file():
+                    mesh = pv.read(str(topo_path))
+                    bnds = tuple(float(v) for v in mesh.bounds)
+                    self._add_reference_grid(bnds)  # type: ignore[arg-type]
+                    clipped = self._apply_clip_if_active(mesh, bnds)  # type: ignore[arg-type]
+                    if clipped is not None:
+                        clipped.point_data["z_mm"] = np.asarray(clipped.points[:, 2]) * 1.0e3
+                        actor = self._plotter.add_mesh(
+                            clipped,
+                            scalars="z_mm",
+                            cmap="inferno",
+                            smooth_shading=True,
+                            show_edges=True,
+                            edge_color=VIEWPORT_EDGE_COLOR,
+                            scalar_bar_args={"title": "Topology Z [mm]", "color": "#F5F5F5"},
+                            name="topology_mesh",
+                        )
+                        self._actor_handles["topology_mesh"] = actor
+                        self._rendered_actors["topology_mesh"] = {
+                            "n_points": int(clipped.n_points),
+                            "clipped": self._section_slice_pct > 0,
+                        }
+
+        # Preserve camera across tabs & sliders; reset only on fresh design or explicit Reset View
+        if self._rendered_actors:
+            if reset_camera or not self._has_initial_camera:
+                with contextlib.suppress(Exception):
+                    self._plotter.reset_camera()
+                    self._saved_camera = self._plotter.camera_position
+                    self._has_initial_camera = True
+            elif saved_cam is not None:
+                with contextlib.suppress(Exception):
+                    self._plotter.camera_position = saved_cam
+                    self._saved_camera = saved_cam
+        with contextlib.suppress(Exception):
+            self._plotter.render()
 
     def close_plotter(self) -> None:
         """Release the VTK / PyVista plotter cleanly before Qt shutdown."""

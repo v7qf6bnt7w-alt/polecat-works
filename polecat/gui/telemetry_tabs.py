@@ -22,11 +22,13 @@ from polecat.cad.dfm_validator import DFMValidationReport
 from polecat.cad.generator import CADAssemblyResult
 from polecat.cad.gimbal_generator import GimbalCadResult
 from polecat.config import EngineState
+from polecat.daq.as_built_verifier import PreFireCertificate
 from polecat.fea.thermal_coupling import ThermalCouplingResult
 from polecat.fea.topology_opt import BESOTopologySolution
 from polecat.gui.campaign_panel import PolecatCampaignMonitorPanel
 from polecat.gui.causal_inspector_panel import PolecatCausalInspectorPanel
 from polecat.gui.cold_flow_panel import PolecatColdFlowRedlinePanel
+from polecat.gui.metrology_panel import PolecatAsBuiltMetrologyPanel
 from polecat.gui.revision_diff_panel import PolecatRevisionDiffVaultPanel
 from polecat.gui.stability_panel import PolecatStabilityCampbellPanel
 from polecat.gui.tvc_gnc_panel import PolecatTvcGncPanel
@@ -61,6 +63,9 @@ class PolecatTelemetryTabs(QTabWidget):
     ) -> None:
         super().__init__(parent)
         self._memory_db_path = resolve_memory_db_path(memory_db_path)
+        self.tabBar().setUsesScrollButtons(True)
+        self.tabBar().setElideMode(Qt.TextElideMode.ElideNone)
+        self.tabBar().setExpanding(False)
 
         # Configure pyqtgraph pure-black obsidian theme
         pg.setConfigOption("background", "#000000")
@@ -173,7 +178,15 @@ class PolecatTelemetryTabs(QTabWidget):
         )
         self.addTab(self.revision_diff_panel, "Revision Diff & Team Vault")
 
+        # 10. As-Built Metrology & Pre-Fire Re-Qualification Tab (Stage 36)
+        self.metrology_panel = PolecatAsBuiltMetrologyPanel(parent=self)
+        self.addTab(self.metrology_panel, "As-Built Metrology")
+
         self.refresh_memory_table()
+
+    def update_as_built_metrology(self, certificate: PreFireCertificate) -> None:
+        """Update the Stage 36 As-Built Metrology pre-fire clearance certificate tab."""
+        self.metrology_panel.update_certificate(certificate)
 
     def update_revision_diff(self, report: RevisionDiffReport) -> None:
         """Update the Stage 34 Revision Diff & Team Vault telemetry tab."""
