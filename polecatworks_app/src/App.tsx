@@ -72,13 +72,13 @@ export const App: React.FC = () => {
         ? matchingPairs[0]?.pair_id ?? "LOX/Ethanol_E100"
         : nextRegime === "HYBRID"
           ? matchingPairs[0]?.pair_id ?? "N2O/HTPB"
-          : form.propellant_pair_id;
+          : form.propellant_pair_id ?? "LOX/Ethanol_E100";
     const defaultOf =
       nextRegime === "LIQUID_REGEN"
         ? matchingPairs[0]?.of_nominal ?? 1.6
         : nextRegime === "HYBRID"
           ? matchingPairs[0]?.of_nominal ?? 2.8
-          : form.of_ratio;
+          : form.of_ratio ?? 1.6;
     setForm((prev) => ({
       ...prev,
       propulsion_regime: nextRegime,

@@ -205,8 +205,8 @@ export const TestStandLive: React.FC<TestStandLiveProps> = ({
 
       const ws = new WebSocket(`${wsBase}${data.ws_url}`);
       wsRef.current = ws;
-      ws.onmessage = (evt) => {
-        const frame: DAQStreamFrame = JSON.parse(evt.data);
+      ws.onmessage = (evt: MessageEvent) => {
+        const frame: DAQStreamFrame = JSON.parse(String(evt.data));
         setStandState(frame.state);
         setPacketCount(frame.packet_count);
         setEffectiveHz(frame.effective_hz);
@@ -261,7 +261,7 @@ export const TestStandLive: React.FC<TestStandLiveProps> = ({
         body: JSON.stringify({ test_run_id: testRunId, armed: nextArmed }),
       });
       if (resp.ok) {
-        const res = await resp.json();
+        const res: { state: TestStandState } = await resp.json();
         setStandState(res.state);
       }
     } catch (err) {
@@ -278,7 +278,10 @@ export const TestStandLive: React.FC<TestStandLiveProps> = ({
         body: JSON.stringify({ test_run_id: testRunId }),
       });
       if (resp.ok) {
-        const res = await resp.json();
+        const res: {
+          state: TestStandState;
+          calibration_summary?: DAQCalibrationSummary | null;
+        } = await resp.json();
         setStandState(res.state);
         if (res.calibration_summary) {
           setCalSummary(res.calibration_summary);
@@ -334,7 +337,7 @@ export const TestStandLive: React.FC<TestStandLiveProps> = ({
         envelope?.pc_pred_bar ?? [1, 46, 50, 48, 42, 1],
         envelope?.pc_lower_2sigma_bar ?? [0.5, 42, 46, 44, 38, 0.5],
         envelope?.pc_upper_2sigma_bar ?? [3, 51, 55, 53, 47, 3],
-        alignedSamples.map((s) => [s.tPlot, s.pc_bar])
+        alignedSamples.map((s): [number, number] => [s.tPlot, s.pc_bar])
       ),
     [alignedSamples, envT, envelope]
   );
@@ -350,7 +353,7 @@ export const TestStandLive: React.FC<TestStandLiveProps> = ({
         envelope?.thrust_pred_N ?? [0, 740, 820, 790, 690, 0],
         envelope?.thrust_lower_2sigma_N ?? [0, 680, 750, 720, 620, 0],
         envelope?.thrust_upper_2sigma_N ?? [40, 810, 890, 860, 760, 40],
-        alignedSamples.map((s) => [s.tPlot, s.load_cell_N])
+        alignedSamples.map((s): [number, number] => [s.tPlot, s.load_cell_N])
       ),
     [alignedSamples, envT, envelope]
   );
@@ -366,7 +369,7 @@ export const TestStandLive: React.FC<TestStandLiveProps> = ({
         envelope?.t_throat_pred_K ?? [295, 620, 810, 910, 975, 955],
         envelope?.t_throat_lower_2sigma_K ?? [270, 560, 740, 830, 890, 870],
         envelope?.t_throat_upper_2sigma_K ?? [320, 680, 880, 990, 1060, 1040],
-        alignedSamples.map((s) => [s.tPlot, s.tc_throat_K])
+        alignedSamples.map((s): [number, number] => [s.tPlot, s.tc_throat_K])
       ),
     [alignedSamples, envT, envelope]
   );

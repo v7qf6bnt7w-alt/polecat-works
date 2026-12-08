@@ -364,7 +364,7 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
     }
     for (const val of samples) {
       const idx = Math.min(bins - 1, Math.max(0, Math.floor((val - minV) / step)));
-      counts[idx] += 1;
+      counts[idx] = (counts[idx] ?? 0) + 1;
     }
 
     return {
@@ -419,13 +419,14 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
       allPts.push({ dryMass: dry, impulse: imp, runId: r.run_id });
       const cal = r.calibration_version || "nominal-v1";
       const list = byCalibration.get(cal) ?? [];
-      list.push({
-        value: [dry, imp, r.run_id, r.status],
-        itemStyle:
-          r.run_id === activeRunId
-            ? { borderColor: "#FFFFFF", borderWidth: 2 }
-            : undefined,
-      });
+      list.push(
+        r.run_id === activeRunId
+          ? {
+              value: [dry, imp, r.run_id, r.status],
+              itemStyle: { borderColor: "#FFFFFF", borderWidth: 2 },
+            }
+          : { value: [dry, imp, r.run_id, r.status] }
+      );
       byCalibration.set(cal, list);
     }
 
@@ -717,7 +718,9 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
     };
   }, [summary]);
 
-  const onParetoChartEvents = useMemo(
+  const onParetoChartEvents = useMemo<
+    Record<string, (params: { value?: unknown }) => void>
+  >(
     () => ({
       click: (params: { value?: unknown }) => {
         if (Array.isArray(params.value) && typeof params.value[2] === "string") {

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import "@react-three/fiber";
 import { Canvas, useFrame } from "@react-three/fiber";
 import {
   GizmoHelper,
@@ -9,7 +10,7 @@ import {
 } from "@react-three/drei";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import * as THREE from "three";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   Eye,
   EyeOff,
@@ -361,7 +362,9 @@ function buildLiquidFallbackParts(
     const z = (zExit * i) / steps;
     chamberPts.push([rProfile(z) + wallT, z]);
   }
-  chamberPts.push(chamberPts[0]);
+  if (chamberPts[0]) {
+    chamberPts.push(chamberPts[0]);
+  }
   const liner = populateScalar(buildLatheZ(chamberPts), false);
 
   const injector = populateScalar(
@@ -398,7 +401,7 @@ function buildLiquidFallbackParts(
       const st = Math.sin(theta);
       const nx = -st;
       const ny = ct;
-      const pts = [
+      const pts: [number, number, number][] = [
         [rIn * ct - hw * nx, rIn * st - hw * ny, z],
         [(rIn + hh) * ct - hw * nx, (rIn + hh) * st - hw * ny, z],
         [(rIn + hh) * ct + hw * nx, (rIn + hh) * st + hw * ny, z],
@@ -532,7 +535,7 @@ function buildAerospikeFallbackParts(
       const nx = -st;
       const ny = ct;
       const hw = 0.0008;
-      const quad = [
+      const quad: [number, number, number][] = [
         [rIn * ct - hw * nx, rIn * st - hw * ny, z],
         [rOut * ct - hw * nx, rOut * st - hw * ny, z],
         [rOut * ct + hw * nx, rOut * st + hw * ny, z],
@@ -1092,11 +1095,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
     loader.load(
       glbUrl,
-      (gltf) => {
+      (gltf: GLTF) => {
         if (cancelled) return;
         const extracted: ParsedPartMesh[] = [];
         gltf.scene.updateMatrixWorld(true);
-        gltf.scene.traverse((obj) => {
+        gltf.scene.traverse((obj: THREE.Object3D) => {
           if (obj instanceof THREE.Mesh) {
             const geom = obj.geometry.clone();
             geom.applyMatrix4(obj.matrixWorld);
