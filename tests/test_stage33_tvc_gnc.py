@@ -5,16 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QApplication
-
-from polecat.cad.generator import generate_motor_cad
-from polecat.cad.gimbal_generator import generate_tvc_gimbal_cad
-from polecat.config import DesignRequirements, MaterialId, PropellantId
-from polecat.gui.main_window import PolecatMainWindow
-from polecat.gui.tvc_gnc_panel import PolecatTvcGncPanel
-from polecat.mission.rocketpy_twin import simulate_tvc_controlled_mission
-from polecat.solvers.ballistics_1d import solve_ballistics_1d
-from polecat.solvers.tvc_dynamics import (
+from polecat_rt.cad_bridge.generator import generate_motor_cad
+from polecat_rt.cad_bridge.gimbal_generator import generate_tvc_gimbal_cad
+from polecat_rt.config import DesignRequirements, MaterialId, PropellantId
+from polecat_rt.external_solvers.rocketpy_twin import simulate_tvc_controlled_mission
+from polecat_rt.solvers.ballistics_1d import solve_ballistics_1d
+from polecat_rt.solvers.tvc_dynamics import (
     TvcDesignSpec,
     WindGustConfig,
     size_tvc_actuators,
@@ -32,13 +28,6 @@ def _sample_req() -> DesignRequirements:
         casing_material_id=MaterialId.AL_6061_T6,
         nozzle_material_id=MaterialId.ISOMOLDED_GRAPHITE,
     )
-
-
-def _qapp() -> QApplication:
-    app = QApplication.instance()
-    if isinstance(app, QApplication):
-        return app
-    return QApplication([])
 
 
 def test_gimbal_inertia_torque_and_ema_sizing(tmp_path: Path) -> None:
@@ -139,23 +128,24 @@ def test_cardan_gimbal_and_beso_actuator_clevis_cad(tmp_path: Path) -> None:
     assert gimbal_cad.bracket_topology.stl_path.stat().st_size > 100
 
 
-def test_gui_tvc_gnc_stability_panel(tmp_path: Path) -> None:
-    """Verify Stage 33 TVC & GNC Stability GUI tab updates KPIs, curves, and sizing table."""
-    _ = _qapp()
-    win = PolecatMainWindow(
-        output_dir=tmp_path / "gui_out",
-        memory_db_path=tmp_path / "polecat_mem.sqlite",
+def test_tvc_gnc_stability_bundle_metrics(tmp_path: Path) -> None:
+    """Verify Stage 33 TVC & GNC mission simulation produces >35% dispersion reduction."""
+    req = _sample_req()
+    sol = solve_ballistics_1d(req)
+    cad = generate_motor_cad(sol.state, output_dir=tmp_path / "cad_tvc")
+    _inert, _act = size_tvc_actuators(
+        sol.state,
+        cad_result=cad,
+        spec=TvcDesignSpec(),
+        db_path=None,
     )
-    try:
-        tab_titles = [win.telemetry_tabs.tabText(i) for i in range(win.telemetry_tabs.count())]
-        assert "TVC & GNC Stability" in tab_titles
-        assert isinstance(win.telemetry_tabs.tvc_gnc_panel, PolecatTvcGncPanel)
-
-        bundle, cad_res = win.run_tvc_gnc_study(build_gimbal_cad=False)
-        assert cad_res is None
-        assert bundle.lqr_schedule.all_stations_stable is True
-        assert bundle.simulation.dispersion_reduction_pct >= 35.0
-        assert "Dispersion Reduction" in win.telemetry_tabs.tvc_gnc_panel._disp_badge.text()
-        assert win.telemetry_tabs.tvc_gnc_panel._table.rowCount() >= 7
-    finally:
-        win.close()
+    _flight, bundle = simulate_tvc_controlled_mission(
+        sol,
+        cad_result=cad,
+        tvc_spec=TvcDesignSpec(),
+        gust_cfg=WindGustConfig(),
+        output_dir=tmp_path / "mission_metrics",
+    )
+    sim = bundle.simulation
+    assert sim.dispersion_reduction_pct >= 35.0
+    assert sim.peak_gimbal_angle_deg <= TvcDesignSpec().max_gimbal_angle_deg + 1.0

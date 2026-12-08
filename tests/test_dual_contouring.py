@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import trimesh
 
-from polecat import (
+from polecat_rt import (
     SDF_KERNEL_AVAILABLE,
     SdfNode,
     SparseField,

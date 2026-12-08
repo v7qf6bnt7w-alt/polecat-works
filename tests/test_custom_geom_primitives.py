@@ -5,15 +5,15 @@ from __future__ import annotations
 import math
 
 import pytest
+from polecat_rt.geom_sdf import benchmark_volume_convergence
 
-from polecat import (
+from polecat_rt import (
     SDF_KERNEL_AVAILABLE,
     SdfNode,
     SparseField,
     build_blended_chamber_flange_sdf,
     build_revolved_nozzle_sdf,
 )
-from polecat.geom_sdf import benchmark_volume_convergence
 
 
 def test_analytical_sdf_primitives_and_mat4_transforms() -> None:

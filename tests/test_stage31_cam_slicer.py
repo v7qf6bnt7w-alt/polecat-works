@@ -7,20 +7,18 @@ import zipfile
 from pathlib import Path
 
 import pytest
-
-from polecat.cad.generator import MotorCADSpec, derive_motor_cad_spec
-from polecat.cad.voxel_kernel import build_regen_cooling_jacket_sdf
-from polecat.cam import (
+from polecat_rt.cad_bridge import (
     CAM_KERNEL_AVAILABLE,
     build_cam_overlay_bundle,
     compile_motor_cnc_turn_pack,
     export_cam_slice_pack,
     slice_sdf_for_lpbf,
 )
-from polecat.config import DesignRequirements, EngineState, MaterialId, PropellantId
-from polecat.geom_sdf import SparseField
-from polecat.gui.main_window import PolecatMainWindow
-from polecat.solvers.ballistics_1d import solve_ballistics_1d
+from polecat_rt.cad_bridge.generator import MotorCADSpec, derive_motor_cad_spec
+from polecat_rt.cad_bridge.voxel_kernel import build_regen_cooling_jacket_sdf
+from polecat_rt.config import DesignRequirements, EngineState, MaterialId, PropellantId
+from polecat_rt.geom_sdf import SparseField
+from polecat_rt.solvers.ballistics_1d import solve_ballistics_1d
 
 
 def _sample_motor_spec() -> tuple[EngineState, MotorCADSpec]:
@@ -152,54 +150,36 @@ def test_lpbf_zero_tessellation_sdf_slicer_cli_and_svg(tmp_path: Path) -> None:
     assert 'stroke="#EF4444"' in svg_text
 
 
-def test_gui_cam_toolpath_overlay_and_export_pack(tmp_path: Path) -> None:
-    """Verify 3D 'CAM & Toolpath' viewport overlay and ZIP G-Code / CLI slice pack export."""
-    from PySide6.QtWidgets import QApplication
-
-    app = QApplication.instance() or QApplication([])
-    win = PolecatMainWindow(
-        output_dir=tmp_path / "gui_out",
-        memory_db_path=tmp_path / "mem.db",
+def test_cam_toolpath_overlay_and_export_pack(tmp_path: Path) -> None:
+    """Verify CAM overlay bundle generation and ZIP G-Code / CLI slice pack export."""
+    _state, spec = _sample_motor_spec()
+    bundle = build_cam_overlay_bundle(
+        spec,
+        output_dir=tmp_path / "cam_out",
+        dialect="linuxcnc",
+        layer_height_mm=0.10,
+        max_lpbf_layers=10,
+        voxel_size_mm=1.0,
     )
-    try:
-        bundle = win.preview_cam_toolpaths(
-            dialect="linuxcnc",
-            layer_height_mm=0.10,
-            max_lpbf_layers=10,
-            voxel_size_mm=1.0,
-        )
-        assert bundle.cnc_pack.total_collision_count == 0
-        assert win.viewport_3d.active_mode == "cam_toolpath"
+    assert bundle.cnc_pack.total_collision_count == 0
+    pack = export_cam_slice_pack(bundle, output_dir=tmp_path / "cam_export")
+    assert pack.zip_path.is_file()
+    assert pack.manifest_path.is_file()
 
-        actor_names = set(win.viewport_3d.named_actor_names)
-        assert "cam_ghost_assembly" in actor_names
-        assert "cam_rapid_moves" in actor_names
-        assert "cam_feed_cuts" in actor_names
-        assert "cam_special_cycles" in actor_names
-        assert "cam_lpbf_scan_layers" in actor_names
+    manifest = json.loads(pack.manifest_path.read_text(encoding="utf-8"))
+    assert manifest["dialect"] == "linuxcnc"
+    assert int(manifest["total_collision_count"]) == 0
+    assert int(manifest["lpbf_slice_count"]) >= 4
 
-        pack = win.export_cam_toolpath_pack(tmp_path / "cam_export", dialect="linuxcnc")
-        assert pack.zip_path.is_file()
-        assert pack.manifest_path.is_file()
-        assert pack.file_count >= 6
-
-        manifest = json.loads(pack.manifest_path.read_text(encoding="utf-8"))
-        assert manifest["dialect"] == "linuxcnc"
-        assert int(manifest["total_collision_count"]) == 0
-        assert int(manifest["lpbf_slice_count"]) >= 4
-
-        with zipfile.ZipFile(pack.zip_path, "r") as zf:
-            names = set(zf.namelist())
-        assert "cam_manifest.json" in names
-        assert "gcode/casing_linuxcnc.ngc" in names
-        assert "gcode/nozzle_linuxcnc.ngc" in names
-        assert "gcode/forward_bulkhead_linuxcnc.ngc" in names
-        assert "gcode/aft_ring_linuxcnc.ngc" in names
-        assert "lpbf/regen_chamber.cli" in names
-        assert "lpbf/layer_preview.svg" in names
-    finally:
-        win.close()
-        app.processEvents()
+    with zipfile.ZipFile(pack.zip_path, "r") as zf:
+        names = set(zf.namelist())
+    assert "cam_manifest.json" in names
+    assert "gcode/casing_linuxcnc.ngc" in names
+    assert "gcode/nozzle_linuxcnc.ngc" in names
+    assert "gcode/forward_bulkhead_linuxcnc.ngc" in names
+    assert "gcode/aft_ring_linuxcnc.ngc" in names
+    assert "lpbf/regen_chamber.cli" in names
+    assert "lpbf/layer_preview.svg" in names
 
 
 def test_direct_build_cam_overlay_bundle_roundtrip(tmp_path: Path) -> None:

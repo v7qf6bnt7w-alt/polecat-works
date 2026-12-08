@@ -9,15 +9,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 import trimesh
-from PySide6.QtWidgets import QApplication
-
-from polecat.config import DesignRequirements, MaterialId, PropellantId
-from polecat.geom_sdf import SdfNode, SparseField, diff_sparse_fields
-from polecat.gui.main_window import PolecatMainWindow
-from polecat.gui.revision_diff_panel import PolecatRevisionDiffVaultPanel
-from polecat.gui.viewport_3d import VIEWPORT_MODES
-from polecat.memory.design_store import record_design_run
-from polecat.memory.revision_vault import (
+from polecat_rt.config import DesignRequirements, MaterialId, PropellantId
+from polecat_rt.geom_sdf import SdfNode, SparseField, diff_sparse_fields
+from polecat_rt.memory.design_store import record_design_run
+from polecat_rt.memory.revision_vault import (
     ImmutableReleaseError,
     ReleaseState,
     compare_design_revisions,
@@ -27,21 +22,14 @@ from polecat.memory.revision_vault import (
     update_draft_release,
     verify_release_lockfile,
 )
-from polecat.reasoning.causal_engine import analyze_causal_physics
-from polecat.reasoning.empirical_law_learner import (
+from polecat_rt.reasoning.causal_engine import analyze_causal_physics
+from polecat_rt.reasoning.empirical_law_learner import (
     ExperimentalEntry,
     discover_physical_laws,
     record_experimental_entry,
 )
-from polecat.solvers.ballistics_1d import solve_ballistics_1d
-from polecat.solvers.combustion_stability import analyze_combustion_stability
-
-
-def _qapp() -> QApplication:
-    app = QApplication.instance()
-    if isinstance(app, QApplication):
-        return app
-    return QApplication([])
+from polecat_rt.solvers.ballistics_1d import solve_ballistics_1d
+from polecat_rt.solvers.combustion_stability import analyze_combustion_stability
 
 
 def _make_req(
@@ -282,43 +270,38 @@ def test_immutable_release_vault_lifecycle_and_sha256_lockfile(tmp_path: Path) -
     assert chk_bad.mismatched_files == ("casing_lathe.ngc",)
 
 
-def test_gui_revision_diff_and_team_vault_panel(tmp_path: Path) -> None:
-    """Verify Stage 34 Revision Diff & Team Vault GUI tab + 3D diff viewport heatmap."""
-    _ = _qapp()
+def test_revision_diff_and_team_vault_end_to_end(tmp_path: Path) -> None:
+    """Verify Stage 34 revision diff report & release promotion in SQLite vault."""
     db_path = tmp_path / "polecat_mem.db"
     sol_a = solve_ballistics_1d(_make_req(thrust_n=700.0, pc_pa=4.5e6))
-    rec_a = record_design_run(sol_a.state, run_id="gui-rev-a-001", db_path=db_path)
+    rec_a = record_design_run(sol_a.state, run_id="vault-rev-a-001", db_path=db_path)
     sol_b = solve_ballistics_1d(_make_req(thrust_n=850.0, pc_pa=5.6e6))
-    rec_b = record_design_run(sol_b.state, run_id="gui-rev-b-002", db_path=db_path)
+    rec_b = record_design_run(sol_b.state, run_id="vault-rev-b-002", db_path=db_path)
 
-    win = PolecatMainWindow(
-        output_dir=tmp_path / "gui_out",
-        memory_db_path=db_path,
+    report = compare_design_revisions(
+        rec_a.run_id,
+        rec_b.run_id,
+        db_path=db_path,
+        compute_spatial_diff=True,
+        voxel_size_mm=1.1,
+        export_diff_glb_path=tmp_path / "rev_diff_out.glb",
     )
-    try:
-        assert "revision_diff" in VIEWPORT_MODES
-        tab_titles = [win.telemetry_tabs.tabText(i) for i in range(win.telemetry_tabs.count())]
-        assert "Revision Diff & Team Vault" in tab_titles
-        panel = win.telemetry_tabs.revision_diff_panel
-        assert isinstance(panel, PolecatRevisionDiffVaultPanel)
+    assert report.diff_glb_path is not None
+    assert report.diff_glb_path.is_file()
+    assert len(report.margin_deltas) >= 2
+    assert len(report.budget_deltas) >= 2
 
-        report = win.compare_revisions(rec_a.run_id, rec_b.run_id, voxel_size_mm=1.1)
-        assert report.diff_glb_path is not None
-        assert report.diff_glb_path.is_file()
-        assert win.viewport_3d.active_mode == "revision_diff"
-        assert "revision_diff_mesh" in win.viewport_3d.named_actor_names
-        assert panel._delta_table.rowCount() >= 10
-        assert "Dry Mass Delta:" in panel._mass_badge.text()
-
-        # Exercise Team Release Vault GUI controls
-        idx_b = panel.rev_b_combo.findData(rec_b.run_id)
-        assert idx_b >= 0
-        panel.rev_b_combo.setCurrentIndex(idx_b)
-        panel.tag_input.setText("v2.0-gui")
-        panel.notes_input.setText("GUI workstation peer review signoff")
-        panel._on_tag_draft_clicked()
-        panel._on_promote_clicked(ReleaseState.PEER_REVIEWED)
-        assert panel._release_table.rowCount() >= 1
-        assert "PEER_REVIEWED" in panel._vault_status_label.text()
-    finally:
-        win.close()
+    rel = create_design_release(
+        rec_b.run_id,
+        revision_tag="v2.0-rc1",
+        reviewer_name="lead_engineer",
+        review_notes="Workstation peer review signoff",
+        db_path=db_path,
+    )
+    promoted = promote_design_release(
+        rel.release_id,
+        ReleaseState.PEER_REVIEWED,
+        reviewer_name="lead_engineer",
+        db_path=db_path,
+    )
+    assert promoted.release_state == ReleaseState.PEER_REVIEWED

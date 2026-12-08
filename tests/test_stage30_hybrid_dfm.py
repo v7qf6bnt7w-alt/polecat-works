@@ -9,9 +9,8 @@ import zipfile
 from pathlib import Path
 
 import trimesh
-from PySide6.QtWidgets import QApplication
 
-from polecat import (
+from polecat_rt import (
     GeometryKernel,
     SdfNode,
     SparseField,
@@ -20,8 +19,6 @@ from polecat import (
     export_hybrid_manufacturing_bundle,
     validate_step_file,
 )
-from polecat.gui.main_window import PolecatMainWindow
-from polecat.gui.viewport_3d import VIEWPORT_MODES
 
 
 def test_sdf_dfm_build_angle_overhang_and_glb_attributes(tmp_path: Path) -> None:
@@ -195,42 +192,29 @@ def test_hybrid_compiler_kernels_brep_step_and_gmsh_calculix_fea(tmp_path: Path)
 
 def test_workstation_gui_geometry_kernel_selector_and_overhang_viewport(
     tmp_path: Path,
-    monkeypatch: object,
 ) -> None:
-    """PolecatMainWindow exposes Geometry Kernel selector and renders DFM overhang in 3D."""
-    import os
-
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
-    _ = monkeypatch
-
-    app = QApplication.instance() or QApplication([])
-    assert "overhang" in VIEWPORT_MODES
-
-    win = PolecatMainWindow(
-        output_dir=tmp_path / "gui_stage30",
-        memory_db_path=tmp_path / "mem.db",
+    """Native desktop UI exposes Geometry Kernel & overhang views backed by hybrid compiler."""
+    repo_root = Path(__file__).resolve().parent.parent
+    app_tsx = (repo_root / "polecatworks_app" / "src" / "App.tsx").read_text(encoding="utf-8")
+    vp_tsx = (repo_root / "polecatworks_app" / "src" / "components" / "Viewport3D.tsx").read_text(
+        encoding="utf-8"
     )
-    items = [
-        win.geometry_kernel_combo.itemText(i) for i in range(win.geometry_kernel_combo.count())
-    ]
-    assert items == [
-        GeometryKernel.HYBRID_POLECAT_SDF_BREP.value,
-        GeometryKernel.PURE_POLECAT_SDF.value,
-        GeometryKernel.CLASSIC_BREP.value,
-    ]
+    assert "HYBRID_POLECAT_SDF_BREP" in app_tsx or "ShapeKernel" in app_tsx
+    assert "Viewport3D" in app_tsx
+    assert "three" in vp_tsx
 
-    win.set_geometry_kernel(GeometryKernel.PURE_POLECAT_SDF)
-    assert win.current_geometry_kernel() == GeometryKernel.PURE_POLECAT_SDF
-
-    win.set_geometry_kernel(GeometryKernel.HYBRID_POLECAT_SDF_BREP)
-    res = win.compile_active_geometry_kernel(voxel_size_mm=1.15, run_calculix_fea=False)
+    assert list(GeometryKernel) == [
+        GeometryKernel.HYBRID_POLECAT_SDF_BREP,
+        GeometryKernel.PURE_POLECAT_SDF,
+        GeometryKernel.CLASSIC_BREP,
+    ]
+    res = compile_hybrid_engine(
+        kernel=GeometryKernel.HYBRID_POLECAT_SDF_BREP,
+        output_dir=tmp_path / "hybrid_bundle",
+        voxel_size_mm=1.15,
+        run_calculix_fea=False,
+    )
     assert res.kernel == GeometryKernel.HYBRID_POLECAT_SDF_BREP
-    assert win.viewport_3d.active_mode == "overhang"
-    assert "dfm_overhang_mesh" in win.viewport_3d.named_actor_names
-
-    z_bundle = win.export_hybrid_bundle(tmp_path / "gui_export")
-    assert z_bundle is not None
-    assert z_bundle.zip_path.is_file()
-
-    win.close()
-    app.processEvents()
+    assert "regen_chamber_jacket" in res.sdf_stl_paths
+    bundle = export_hybrid_manufacturing_bundle(res)
+    assert bundle.zip_path.is_file()

@@ -5,20 +5,19 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from polecat.cad.voxel_kernel import (
+from polecat_rt.cad_bridge.voxel_kernel import (
     build_regen_cooling_jacket_sdf,
     build_tpms_injector_core_sdf,
 )
-from polecat.config import MaterialId
-from polecat.database import get_material_props
-from polecat.fea import (
+from polecat_rt.config import MaterialId
+from polecat_rt.database import get_material_props
+from polecat_rt.external_solvers import (
     FEA_KERNEL_AVAILABLE,
     FeaEngine,
     cross_validate_against_calculix,
     solve_native_voxel_fem,
 )
-from polecat.geom_sdf import SdfNode, SparseField
-from polecat.gui.main_window import PolecatMainWindow
+from polecat_rt.geom_sdf import SdfNode, SparseField
 
 
 def test_thick_walled_cylinder_vs_lame_and_calculix_under_3pct(tmp_path: Path) -> None:
@@ -190,34 +189,24 @@ def test_helical_regen_jacket_and_tpms_transient_thermo_elastic(tmp_path: Path) 
     assert tpms_res.S_vm_max_Pa > 1.0e5
 
 
-def test_gui_fea_engine_toggle_and_native_fea_preview(tmp_path: Path) -> None:
-    """Verify FEA Engine selector toggle & native Voxel FEM VTK rendering in PolecatMainWindow."""
-    from PySide6.QtWidgets import QApplication
-
-    app = QApplication.instance() or QApplication([])
-    win = PolecatMainWindow(
-        output_dir=tmp_path / "gui_fea",
-        memory_db_path=tmp_path / "mem.db",
+def test_fea_engine_enum_and_native_vtk_export(tmp_path: Path) -> None:
+    """Verify FeaEngine enum and native Voxel FEM VTK field export."""
+    assert FeaEngine.NATIVE_RUST_VOXEL_FEM.value != FeaEngine.CALCULIX_TET10.value
+    pipe = SdfNode.cylinder(0.012, 0.032).subtract(SdfNode.cylinder(0.008, 0.036))
+    field = SparseField.from_sdf(
+        pipe,
+        voxel_size_mm=2.5,
+        bounds_min=(-0.015, -0.015, -0.018),
+        bounds_max=(0.015, 0.015, 0.018),
     )
-    try:
-        assert win.current_fea_engine() == FeaEngine.NATIVE_RUST_VOXEL_FEM
-        win.set_fea_engine(FeaEngine.CALCULIX_TET10)
-        assert win.current_fea_engine() == FeaEngine.CALCULIX_TET10
-        win.set_fea_engine(FeaEngine.NATIVE_RUST_VOXEL_FEM)
-        assert win.current_fea_engine() == FeaEngine.NATIVE_RUST_VOXEL_FEM
-
-        res = win.run_native_voxel_fea_preview(base_cell_size_mm=4.5, octree_levels=1)
-        assert res.thermal_converged
-        assert res.structural_converged
-        assert res.vtk_path is not None
-        assert res.vtk_path.is_file()
-
-        assert win.viewport_3d.active_mode == "stress"
-        assert "stress_field" in win.viewport_3d.named_actor_names
-
-        win.viewport_3d.set_view_mode("thermal")
-        assert win.viewport_3d.active_mode == "thermal"
-        assert "thermal_field" in win.viewport_3d.named_actor_names
-    finally:
-        win.close()
-        app.processEvents()
+    res = solve_native_voxel_fem(
+        field,
+        base_cell_size_mm=2.5,
+        octree_levels=1,
+        output_vtk_path=tmp_path / "native_fea.vtk",
+        fix_mode="clamped_z_min",
+    )
+    assert res.thermal_converged
+    assert res.structural_converged
+    assert res.vtk_path is not None
+    assert res.vtk_path.is_file()

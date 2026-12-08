@@ -29,3 +29,14 @@ desktop/src-tauri/gen/
 
 # Solver scratch
 spooles.out
+
+# Build artifacts & environments
+**/target/
+target/
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.rlib
+*.so
+*.a

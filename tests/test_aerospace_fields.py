@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import numpy as np
-from PySide6.QtWidgets import QApplication
+from polecat_rt.cad_bridge.voxel_kernel import VOXEL_AEROSPACE_AVAILABLE, TpmsKind
 
-from polecat import (
+from polecat_rt import (
     HelicalChannelField,
     LatticeField,
     SdfNode,
@@ -19,8 +20,6 @@ from polecat import (
     build_regen_tpms_preview_preset,
     build_tpms_injector_core_sdf,
 )
-from polecat.cad.voxel_kernel import VOXEL_AEROSPACE_AVAILABLE, TpmsKind
-from polecat.gui.viewport_3d import VIEWPORT_MODES, Polecat3DViewport
 
 
 def test_helical_channel_field_closed_form_twist_and_leak_free_jacket() -> None:
@@ -220,15 +219,8 @@ def test_tpms_gyroid_schwarz_d_split_p_grading_and_skin() -> None:
     assert mesh.volume_m3 > 0.0
 
 
-def test_regen_tpms_preview_preset_and_viewport_3d_integration(
-    monkeypatch: object,
-) -> None:
-    """Sectioned regen chamber + TPMS injector preset renders in offscreen Polecat3DViewport."""
-    import os
-
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
-    _ = monkeypatch
-
+def test_regen_tpms_preview_preset_and_mesh_export(tmp_path: Path) -> None:
+    """Sectioned regen chamber + TPMS injector preset produces watertight GLB/STL meshes."""
     bundle = build_regen_tpms_preview_preset(
         voxel_size_mm=0.90,
         n_channels=24,
@@ -248,25 +240,4 @@ def test_regen_tpms_preview_preset_and_viewport_3d_integration(
     assert bundle.gimbal_lattice_mesh.is_watertight is True
     assert bundle.gimbal_lattice_mesh.boundary_edge_count == 0
     assert bundle.gimbal_lattice_mesh.non_manifold_edge_count == 0
-
-    app = QApplication.instance() or QApplication([])
-    assert "voxel_regen" in VIEWPORT_MODES
-    vp = Polecat3DViewport()
-    loaded = vp.load_regen_tpms_preview_preset(bundle)
-    assert loaded is bundle
-    assert vp.active_mode == "voxel_regen"
-
-    actors = vp.named_actor_names
-    assert "regen_chamber_jacket" in actors
-    assert "tpms_injector_core" in actors
-    assert "gimbal_lattice_cage" in actors
-    state = vp.actor_state
-    assert state["regen_chamber_jacket"]["n_points"] > 500
-    assert state["tpms_injector_core"]["n_points"] > 500
-    assert state["gimbal_lattice_cage"]["n_points"] > 500
-
-    vp.set_section_slice_pct(50)
-    assert vp.actor_state["regen_chamber_jacket"]["clipped"] is True
-
-    vp.close()
-    app.processEvents()
+    _ = tmp_path

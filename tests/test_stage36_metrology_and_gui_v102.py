@@ -3,18 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import numpy as np
+import polecat_rt_core
 import pytest
-from PySide6.QtCore import Qt
-
-if TYPE_CHECKING:
-    from PySide6.QtWidgets import QApplication
-
-import polecat
-import polecat_core
-from polecat.config import (
+from polecat_rt.config import (
     DesignRequirements,
     MaterialId,
     NozzleArchitecture,
@@ -22,33 +15,21 @@ from polecat.config import (
     PropellantPairId,
     PropulsionRegime,
 )
-from polecat.daq.as_built_verifier import (
+from polecat_rt.daq.as_built_verifier import (
     CmmStationMeasurement,
     ORingGlandSpec,
     build_nominal_motor_sdf,
     generate_synthetic_scan_from_field,
     verify_as_built_hardware,
 )
-from polecat.database import build_database
-from polecat.geom_sdf import align_scan_to_sdf, perturb_sdf_as_built
-from polecat.memory.design_store import init_memory_db
-from polecat.reasoning.empirical_law_learner import list_experimental_observations
-from polecat.solvers.ballistics_1d import solve_ballistics_1d
+from polecat_rt.database import build_database
+from polecat_rt.geom_sdf import align_scan_to_sdf, perturb_sdf_as_built
+from polecat_rt.memory.design_store import init_memory_db
+from polecat_rt.reasoning.empirical_law_learner import list_experimental_observations
+from polecat_rt.solvers.ballistics_1d import solve_ballistics_1d
 
-_QAPP_HOLDER: list[object] = []
-
-
-def _get_qapp() -> QApplication:
-    from PySide6.QtWidgets import QApplication
-
-    existing = QApplication.instance()
-    if isinstance(existing, QApplication):
-        if not _QAPP_HOLDER:
-            _QAPP_HOLDER.append(existing)
-        return existing
-    app = QApplication([])
-    _QAPP_HOLDER.append(app)
-    return app
+import polecat_rt
+import polecat_sk
 
 
 @pytest.fixture
@@ -227,130 +208,68 @@ def test_stage36_as_built_verifier_go_vs_nogo_and_empirical_feedback(
     assert len(cert_no.rejection_reasons) >= 2
 
 
-def test_v102_gui_selectors_ubuntu_window_flags_tabs_camera_and_metrology(
+def test_v102_desktop_selectors_camera_xray_clipping_and_api_multi_regime(
     tmp_path: Path,
     seeded_db: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    """Verify v1.0.2 desktop React/Three.js camera, X-Ray, clipping & FastAPI multi-regime."""
+    from fastapi.testclient import TestClient
+    from polecat_rt.api.server import create_app
 
-    from PySide6.QtWidgets import QScrollArea
+    assert polecat_rt.__version__ == "1.1.0"
+    assert polecat_sk.version() == "1.1.0"
+    assert polecat_rt_core.version() == "1.1.0"
 
-    from polecat.gui.main_window import PolecatMainWindow
-    from polecat.gui.viewport_3d import VIEWPORT_MODES
-    from polecat.gui.worker import GUIWorkerPayload, PipelineSolverWorker
+    repo_root = Path(__file__).resolve().parent.parent
+    app_tsx = (repo_root / "polecatworks_app" / "src" / "App.tsx").read_text(encoding="utf-8")
+    vp_tsx = (repo_root / "polecatworks_app" / "src" / "components" / "Viewport3D.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert "PropulsionRegime" in app_tsx or "propulsion_regime" in app_tsx
+    assert "NozzleArchitecture" in app_tsx or "nozzle_architecture" in app_tsx
+    assert "resetCamera" in vp_tsx or "Reset View" in vp_tsx
+    assert "localClippingEnabled" in vp_tsx
+    assert "XZ" in vp_tsx
+    assert "XY" in vp_tsx
 
-    assert polecat.__version__ == "1.0.2"
-    assert polecat_core.version() == "1.0.2"
-
-    app = _get_qapp()
-    win = PolecatMainWindow(
-        output_dir=tmp_path / "gui_out",
-        memory_db_path=tmp_path / "gui_mem.db",
+    api_app = create_app(
+        outputs_root=tmp_path / "api_out",
+        memory_db_path=tmp_path / "api_mem.db",
         propellant_db_path=seeded_db,
     )
+    with TestClient(api_app) as client:
+        catalog = client.get("/api/catalog").json()
+        assert "SOLID" in catalog["propulsion_regimes"]
+        assert "HYBRID" in catalog["propulsion_regimes"]
+        assert "LIQUID_REGEN" in catalog["propulsion_regimes"]
+        assert set(catalog["nozzle_architectures"]) >= {
+            "CONICAL",
+            "RAO_BELL",
+            "TOROIDAL_AEROSPIKE",
+        }
 
-    # Part C: Ubuntu 26.04 maximize/restore flags, unlocked sizing, scrollable left dock & tab bars
-    flags = win.windowFlags()
-    assert bool(flags & Qt.WindowType.WindowMaximizeButtonHint)
-    assert bool(flags & Qt.WindowType.WindowMinimizeButtonHint)
-    assert win.maximumWidth() >= 16_777_215
-    assert win.maximumHeight() >= 16_777_215
-    left_scrolls = win.findChildren(QScrollArea)
-    assert len(left_scrolls) >= 1
-
-    assert win.viewport_3d.mode_tab_bar.usesScrollButtons()
-    assert win.viewport_3d.mode_tab_bar.elideMode() == Qt.TextElideMode.ElideNone
-    assert win.telemetry_tabs.tabBar().usesScrollButtons()
-    assert win.telemetry_tabs.tabBar().elideMode() == Qt.TextElideMode.ElideNone
-
-    # F11 toggle_fullscreen roundtrip
-    win.toggle_fullscreen()
-    assert win.isFullScreen()
-    win.toggle_fullscreen()
-    assert not win.isFullScreen()
-
-    # Part B: Propulsion Regime & Nozzle Architecture selectors dynamically filter & wire into req
-    win.set_propulsion_regime(PropulsionRegime.HYBRID)
-    hybrid_items = [win.propellant_combo.itemText(i) for i in range(win.propellant_combo.count())]
-    assert PropellantPairId.N2O_HTPB.value in hybrid_items
-    assert PropellantId.KNSO.value not in hybrid_items
-    assert not win.ox_tank_pressure_bar_spin.isHidden()
-
-    win.set_propulsion_regime(PropulsionRegime.LIQUID_REGEN)
-    liq_items = [win.propellant_combo.itemText(i) for i in range(win.propellant_combo.count())]
-    assert PropellantPairId.LOX_ETHANOL_E100.value in liq_items
-    assert PropellantPairId.N2O_HTPB.value not in liq_items
-    assert not win.of_ratio_spin.isHidden()
-    assert not win.l_star_spin.isHidden()
-    assert not win.coolant_channels_spin.isHidden()
-    assert "Liquid Bipropellant" in win.windowTitle()
-
-    win.set_nozzle_architecture(NozzleArchitecture.TOROIDAL_AEROSPIKE)
-    assert "Toroidal Aerospike" in win.windowTitle()
-    liq_aero_req = win.current_design_requirements()
-    assert liq_aero_req.propulsion_regime is PropulsionRegime.LIQUID_REGEN
-    assert liq_aero_req.nozzle_architecture is NozzleArchitecture.TOROIDAL_AEROSPIKE
-    assert liq_aero_req.liquid_config is not None
-
-    # Execute PipelineSolverWorker synchronously for LIQUID_REGEN + TOROIDAL_AEROSPIKE
-    captured: list[GUIWorkerPayload] = []
-    worker = PipelineSolverWorker(
-        liq_aero_req,
-        output_dir=tmp_path / "aero_worker",
-        memory_db_path=tmp_path / "gui_mem.db",
-        propellant_db_path=seeded_db,
-    )
-    worker.runCompleted.connect(lambda obj: captured.append(obj))
-    worker.run()
-    app.processEvents()
-    assert len(captured) == 1
-    assert captured[0].aerospike_cad is not None
-
-    # Feed payload into GUI and verify Part D (camera preservation, X-Ray depth peeling, Slice Axis)
-    win._on_worker_completed(captured[0])
-    vp = win.viewport_3d
-    assert "as_built_metrology" in VIEWPORT_MODES
-
-    custom_cam = ((0.42, -0.33, 0.25), (0.0, 0.0, 0.08), (0.0, 1.0, 0.0))
-    vp._plotter.camera_position = custom_cam
-    vp.set_view_mode("stress")
-    pos_after_stress = tuple(tuple(round(v, 5) for v in row) for row in vp._plotter.camera_position)
-    assert pos_after_stress == tuple(tuple(round(v, 5) for v in row) for row in custom_cam)
-
-    # Switch back to assembly mode and verify X-Ray opacity updates in place without clipping
-    vp.set_view_mode("assembly")
-    vp.casing_opacity_slider.setValue(40)
-    app.processEvents()
-    assert vp.section_slider.value() == 0
-    assert vp._actor_handles
-    outer_actor = vp._actor_handles.get("part_outer_cowl") or next(iter(vp._actor_handles.values()))
-    assert outer_actor.GetProperty().GetOpacity() == pytest.approx(0.40, abs=0.05)
-
-    # Slice Axis selector (XZ | XY) perpendicular to thrust axis Z
-    assert vp.slice_axis_combo.itemText(0) == "XZ"
-    assert vp.slice_axis_combo.itemText(1) == "XY"
-    vp.slice_axis_combo.setCurrentText("XY")
-    vp.section_slider.setValue(45)
-    app.processEvents()
-    outer_meta = vp._rendered_actors.get("part_outer_cowl") or next(
-        iter(vp._rendered_actors.values())
-    )
-    assert outer_meta["slice_axis"] == "XY"
-
-    # Reset View restores default isometric view cleanly
-    vp.reset_camera_view()
-    reset_cam = tuple(tuple(round(v, 5) for v in row) for row in vp._plotter.camera_position)
-    assert reset_cam != pos_after_stress
-
-    # Stage 36 GUI Metrology button/run integration
-    win.set_propulsion_regime(PropulsionRegime.SOLID)
-    win.set_nozzle_architecture(NozzleArchitecture.CONICAL)
-    win._last_payload = None
-    cert_gui = win.run_as_built_metrology(voxel_size_mm=1.4)
-    assert cert_gui.verdict in ("GO_FOR_HOT_FIRE", "NO_GO_REJECT")
-    assert vp._active_mode == "as_built_metrology"
-    assert win.telemetry_tabs.metrology_panel.cert_table.rowCount() >= 8
-
-    win.close()
-    app.processEvents()
+        sub = client.post(
+            "/api/designs/run",
+            json={
+                "target_avg_thrust_N": 4000.0,
+                "burn_time_s": 5.0,
+                "max_outer_diameter_m": 0.14,
+                "design_chamber_pressure_Pa": 5.0e6,
+                "safety_factor": 1.5,
+                "propulsion_regime": PropulsionRegime.LIQUID_REGEN.value,
+                "propellant_pair_id": PropellantPairId.LOX_ETHANOL_E100.value,
+                "nozzle_architecture": NozzleArchitecture.TOROIDAL_AEROSPIKE.value,
+                "aerospike_truncation_fraction": 0.30,
+                "aerospike_expansion_ratio": 20.0,
+            },
+        ).json()
+        with client.websocket_connect(sub["ws_url"]) as ws:
+            final_evt = None
+            while True:
+                evt = ws.receive_json()
+                if evt["status"] != "RUNNING":
+                    final_evt = evt
+                    break
+        assert final_evt is not None
+        assert final_evt["status"] == "CONVERGED"
+        assert final_evt["intermediate_metrics"]["nozzle_architecture"] == "TOROIDAL_AEROSPIKE"

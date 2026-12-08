@@ -1,0 +1,14 @@
+[package]
+name = "polecat_gk"
+version = "1.1.0"
+edition = "2024"
+description = "Pure Rust sparse narrow-band SDF geometry kernel, CSG, Eikonal, dual contouring, DFM, diff, ICP metrology, and CAM primitives (zero Python dependencies)"
+
+[lib]
+name = "polecat_gk"
+crate-type = ["rlib"]
+
+[dependencies]
+glam = "0.34.3"
+rayon = "1.12.0"
+rustc-hash = "2.1.3"

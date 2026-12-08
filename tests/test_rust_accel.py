@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import math
-from pathlib import Path
-from typing import TYPE_CHECKING
 
 import numpy as np
+from polecat_rt.core_accel import backend_name, create_daq_ring_buffer
+from polecat_rt.daq.stream_bridge import (
+    DAQPacket,
+    encode_binary_daq_frame,
+    evaluate_redline_frame,
+    parse_and_check_binary_stream,
+)
 
-from polecat import (
+from polecat_rt import (
     RUST_ACCEL_AVAILABLE,
     benchmark_rust_vs_python,
     check_redline_frame,
@@ -17,36 +22,10 @@ from polecat import (
     solve_water_hammer_moc,
     sweep_chamber_acoustics,
 )
-from polecat.core_accel import backend_name, create_daq_ring_buffer
-from polecat.daq.stream_bridge import (
-    DAQPacket,
-    encode_binary_daq_frame,
-    evaluate_redline_frame,
-    parse_and_check_binary_stream,
-)
-from polecat.gui.main_window import PolecatMainWindow
-
-if TYPE_CHECKING:
-    from PySide6.QtWidgets import QApplication
-
-_QAPP_HOLDER: list[object] = []
-
-
-def _get_qapp() -> QApplication:
-    from PySide6.QtWidgets import QApplication
-
-    existing = QApplication.instance()
-    if isinstance(existing, QApplication):
-        if not _QAPP_HOLDER:
-            _QAPP_HOLDER.append(existing)
-        return existing
-    app = QApplication([])
-    _QAPP_HOLDER.append(app)
-    return app
 
 
 def test_rust_extension_is_compiled_and_loaded() -> None:
-    """Verify compiled polecat_core extension imports cleanly from .venv."""
+    """Verify compiled polecat_rt_core & polecat_sk extensions import cleanly from .venv."""
     assert RUST_ACCEL_AVAILABLE is True
     assert backend_name() == "rust_pyo3"
 
@@ -203,23 +182,11 @@ def test_lock_free_daq_ring_buffer_and_high_rate_redline_evaluator() -> None:
     assert fps > 10_000.0
 
 
-def test_benchmark_and_workstation_console_logs_speedup(tmp_path: Path) -> None:
-    """Verify full benchmark summary & workstation console speedup log."""
+def test_benchmark_summary_reports_speedup() -> None:
+    """Verify full benchmark summary metrics for polecat_rt_core."""
     summary = benchmark_rust_vs_python(mc_samples=10_000, daq_frames=10_000)
     print(f"\n{summary.summary_line}")
     assert summary.backend == "rust_pyo3"
     assert summary.mc_speedup_x > 1.0
     assert summary.daq_throughput_fps > 10_000.0
-
-    app = _get_qapp()
-    win = PolecatMainWindow(
-        output_dir=tmp_path / "gui_out",
-        memory_db_path=tmp_path / "polecat_memory.db",
-    )
-    win.log_rust_accel_benchmark(mc_samples=10_000, daq_frames=10_000)
-    console_txt = win.console_log.toPlainText()
-    assert "polecat_core" in console_txt
-    assert "x)" in console_txt
-
-    win.close()
-    app.processEvents()
+    assert "x)" in summary.summary_line

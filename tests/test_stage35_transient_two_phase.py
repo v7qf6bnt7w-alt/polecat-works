@@ -11,11 +11,9 @@ import tomllib
 from pathlib import Path
 
 import numpy as np
+import polecat_rt_core
 import pytest
-
-import polecat
-import polecat_core
-from polecat.config import (
+from polecat_rt.config import (
     DesignRequirements,
     FeedArchitecture,
     InjectorType,
@@ -25,21 +23,24 @@ from polecat.config import (
     PropellantPairId,
     PropulsionRegime,
 )
-from polecat.daq.redline_compiler import compile_and_export_redlines
-from polecat.database import build_database
-from polecat.solvers.base_propulsion import PropulsionSolution
-from polecat.solvers.liquid_bipropellant import (
+from polecat_rt.daq.redline_compiler import compile_and_export_redlines
+from polecat_rt.database import build_database
+from polecat_rt.solvers.base_propulsion import PropulsionSolution
+from polecat_rt.solvers.liquid_bipropellant import (
     TwoPhaseCoolingProfile,
     solve_liquid_bipropellant,
     solve_regen_cooling_two_phase,
 )
-from polecat.solvers.transient_startup import (
+from polecat_rt.solvers.transient_startup import (
     CryoChilldownConfig,
     ValveSequenceSpec,
     optimize_valve_ramp_sequence,
     simulate_cryo_chilldown,
     simulate_ignition_and_shutdown,
 )
+
+import polecat_rt
+import polecat_sk
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -80,38 +81,47 @@ def _solve_sample_liquid(
 
 
 def test_v101_release_metadata_installer_and_readme(tmp_path: Path) -> None:
-    assert polecat.__version__ == "1.0.2"
-    assert polecat_core.version() == "1.0.2"
+    assert polecat_rt.__version__ == "1.1.0"
+    assert polecat_sk.version() == "1.1.0"
+    assert polecat_rt_core.version() == "1.1.0"
 
     py_meta = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert py_meta["project"]["version"] == "1.0.2"
+    assert py_meta["project"]["version"] == "1.1.0"
 
-    cargo_meta = tomllib.loads(
-        (REPO_ROOT / "polecat_core" / "Cargo.toml").read_text(encoding="utf-8")
+    gk_meta = tomllib.loads((REPO_ROOT / "polecat_gk" / "Cargo.toml").read_text(encoding="utf-8"))
+    assert gk_meta["package"]["version"] == "1.1.0"
+
+    sk_meta = tomllib.loads((REPO_ROOT / "polecat_sk" / "Cargo.toml").read_text(encoding="utf-8"))
+    assert sk_meta["package"]["version"] == "1.1.0"
+
+    sk_py = tomllib.loads((REPO_ROOT / "polecat_sk" / "pyproject.toml").read_text(encoding="utf-8"))
+    assert sk_py["project"]["version"] == "1.1.0"
+
+    rt_cargo = tomllib.loads(
+        (REPO_ROOT / "polecat_rt" / "rust_compute" / "Cargo.toml").read_text(encoding="utf-8")
     )
-    assert cargo_meta["package"]["version"] == "1.0.2"
+    assert rt_cargo["package"]["version"] == "1.1.0"
 
-    core_py = tomllib.loads(
-        (REPO_ROOT / "polecat_core" / "pyproject.toml").read_text(encoding="utf-8")
+    pkg_json = json.loads(
+        (REPO_ROOT / "polecatworks_app" / "package.json").read_text(encoding="utf-8")
     )
-    assert core_py["project"]["version"] == "1.0.2"
-
-    pkg_json = json.loads((REPO_ROOT / "desktop" / "package.json").read_text(encoding="utf-8"))
-    assert pkg_json["version"] == "1.0.2"
+    assert pkg_json["version"] == "1.1.0"
 
     tauri_cargo = tomllib.loads(
-        (REPO_ROOT / "desktop" / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8")
+        (REPO_ROOT / "polecatworks_app" / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8")
     )
-    assert tauri_cargo["package"]["version"] == "1.0.2"
+    assert tauri_cargo["package"]["version"] == "1.1.0"
 
     tauri_conf = json.loads(
-        (REPO_ROOT / "desktop" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
+        (REPO_ROOT / "polecatworks_app" / "src-tauri" / "tauri.conf.json").read_text(
+            encoding="utf-8"
+        )
     )
-    assert tauri_conf["version"] == "1.0.2"
+    assert tauri_conf["version"] == "1.1.0"
 
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     for required_token in (
-        "v1.0.2",
+        "v1.1.0",
         "Ubuntu 26.04 LTS",
         "uv sync",
         "maturin develop",
@@ -122,7 +132,7 @@ def test_v101_release_metadata_installer_and_readme(tmp_path: Path) -> None:
     script = REPO_ROOT / "scripts" / "install_desktop.sh"
     help_proc = subprocess.run(["bash", str(script), "--help"], capture_output=True, text=True)
     assert help_proc.returncode == 0
-    assert "1.0.2" in help_proc.stdout
+    assert "1.1.0" in help_proc.stdout
 
     env = os.environ.copy()
     env["DESKTOP_ENTRY_DIR"] = str(tmp_path / "apps")
@@ -130,7 +140,7 @@ def test_v101_release_metadata_installer_and_readme(tmp_path: Path) -> None:
     assert inst_proc.returncode == 0
     desktop_text = (tmp_path / "apps" / "polecat-works.desktop").read_text(encoding="utf-8")
     assert "Name=Polecat Works\n" in desktop_text
-    assert "1.0.2" in desktop_text
+    assert "1.1.0" in desktop_text
 
 
 def test_rust_two_phase_chf_and_mitigation(seeded_db: Path) -> None:

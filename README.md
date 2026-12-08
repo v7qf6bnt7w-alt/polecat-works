@@ -1,73 +1,71 @@
-# Polecat Works v1.0.2
+# Polecat Works v1.1.0
 
 A deterministic, self-learning **Computational Engineering Model (CEM)** for solid,
-liquid regenerative-cooled, hybrid, and aerospike rocket propulsion — combining
-native Rust SDF/FEA/CAM/fluid kernels (`polecat_core`), B-Rep STEP/DXF CAD
-generation, headless Gmsh/CalculiX FEA, two-phase CHF & transient startup physics,
-TVC/GNC closed-loop dynamics, hardware-ready DAQ redline compilation, and a
-A dual PySide6 / Tauri v2 desktop workstation (`v1.0.2`).
+liquid regenerative-cooled, hybrid, and aerospike rocket propulsion organized into a
+clean 4-pillar architecture: pure-Rust geometry (`polecat_gk/`), LEAP 71-inspired
+functional ShapeKernel (`polecat_sk/`), dual Rust/Python runtime (`polecat_rt/`),
+and native Tauri v2 + React + Three.js workstation (`polecatworks_app/`).
 
-## What's New in v1.0.2
+## What's New in v1.1.0 (Stages 37–40)
 
-* **Stage 36 As-Built 3D Metrology & Pre-Fire Re-Qualification:** Parallel Horn-quaternion ICP scan alignment (`.stl` / `.ply` / `.xyz` + CMM inspection) onto nominal `SparseField`, wall-thickness & O-ring gland compliance heatmaps (`.glb`), SDF perturbation + native cut-voxel thermo-structural FEM re-verification issuing deterministic `GO_FOR_HOT_FIRE` / `NO_GO_REJECT` certificates with Stage 24 empirical feedback.
-* **Multi-Regime & Nozzle Architecture Selectors:** Left control dock now filters propellants dynamically across `SOLID`, `HYBRID`, and `LIQUID_REGEN` with regime-specific inputs (`O/F Ratio`, `L*`, `Coolant Channels`, `Ox Tank Pressure`) and `DE_LAVAL_CONICAL` / `RAO_BELL` / `TOROIDAL_AEROSPIKE` nozzle selection.
-* **3D Viewport & Ubuntu 26.04 UX:** Camera pose preservation across tabs/sliders + `Reset View (R)`, 4-peel depth peeling for translucent X-Ray casings without clipping, longitudinal-perpendicular `XZ` / `XY` section slicing, unlocked maximize/restore + `F11` fullscreen, and horizontally scrollable non-elided tab bars.
+* **Stage 40 — Analytical Surface Fitting & Native AP214 `.step` B-Rep Reconstruction:**
+  Parallel curvature clustering and RANSAC primitive recognition (`polecat_gk::brep_reconstructor`)
+  fits exact `Plane`, `Cylinder`, `Cone`, `Sphere`, `Torus`, and `SurfaceOfRevolution`
+  faces (reserving B-spline patches solely for freeform regions) and reconstructs
+  watertight AP214 `.step` assemblies (`reconstruct_step_from_sdf`) compatible with
+  FreeCAD, SolidWorks, Fusion 360, and Onshape.
+* **Stage 39 — Adaptive Multiresolution Octree & Quintic $G^2$ Blending:** Parallel
+  `AdaptiveSdfTree` spans `0.02 mm`–`2.5 mm` leaf sizes via curvature thresholds and
+  `RefinementZone` bounds with crack-free Dual Contouring and quintic `smin_g2` fillets (`Kt < 1.10`).
+* **Stage 38 — Propellant Catalog, Alloys, Threaded Closures & Engine Cycles:** 8 solid
+  nitrate/perchlorate propellants (`KNPSB`, `KNSU`, `KNDX`, etc.), `LOX_KEROSENE` /
+  `LOX_METHANE` / `HYBRID_LOX_*` tables, `77 K – 1400 K` steels/composites with
+  orthotropic hoop FEM, `THREADED_CLOSURE` / `RADIAL_SCREW_RING` / `BOLTED_FLANGE`
+  solvers, and `OPEN_CYCLE_GG` / `ORSC` / `FRSC` / `FULL_FLOW_STAGED_COMBUSTION` cycles.
 
-## Principles
-
-* **Strict SI everywhere** (`Pa`, `K`, `m`, `kg`, `s`, `N`, `W/m^2`). Field names
-  carry unit suffixes, types carry machine-readable `Unit` markers, and validators
-  reject common unit slips (`MPa` as `Pa`, `mm` as `m`, `g/mol` as `kg/mol`).
-* **Immutable shared state.** Solvers are pure functions
-  `EngineState -> EngineState`, publishing results via `EngineState.evolve()`.
-* **Deterministic data.** The SQLite property store is rebuilt bit-for-bit from
-  version-controlled seed tables; no hidden state, no external network calls.
-* **Compiled Rust acceleration.** Spatial SDF kernels, Eikonal offsets, dual
-  contouring, helical cooling channels, TPMS lattices, DFM audits, CNC/LPBF CAM,
-  voxel FEM, SDF revision diffs, and two-phase CHF coolant marching run in native
-  parallel Rust (`polecat_core`) exposed via PyO3.
-* **Closed-loop learning & PLM vault.** Every design candidate and immutable
-  engineering release is archived in `polecat_memory.db` with causal physics
-  deltas and static-fire / cold-flow calibration.
+* **4-Pillar Engineering Architecture:** Clean separation between `polecat_gk/`
+  (pure-Rust `rlib` geometry kernel with zero Python dependencies), `polecat_sk/`
+  (Rust + PyO3 functional ShapeKernel), `polecat_rt/` (`polecat_rt_core` Rust compute
+  + `polecat_rt` Python runtime), and `polecatworks_app/` (Obsidian `#000000` Tauri v2
+  workstation using `logo_desktop.png`).
+* **Polecat Shape Kernel (`polecat_sk`):** Functional 1D `LineModulation` and 2D
+  `SurfaceModulation` curves (splines, harmonic ripples, physics-field `q_wall`/`sigma_vm`
+  lookups) driving `BaseCylinder`, `BasePipe`, `BaseRing`, and `BaseLens` atoms, plus
+  `ConstantVelocityManifold` (`A(phi) = A_inlet * (1 - phi/(2*pi))`),
+  `RibbedPressureShell` (G2 `smin` + `>= 45 deg` LPBF overhang), and
+  `MonolithicInjectorCrown` generating single-solid cooling/TPMS/orifice crowns.
+* **Stage 36 As-Built 3D Metrology & Pre-Fire Re-Qualification:** Parallel
+  Horn-quaternion ICP scan alignment (`.stl` / `.ply` / `.xyz` + CMM inspection) onto
+  nominal `SparseField`, wall-thickness & O-ring gland compliance heatmaps (`.glb`),
+  and deterministic `GO_FOR_HOT_FIRE` / `NO_GO_REJECT` pre-fire qualification.
+* **Obsidian Three.js Viewport & Controls (`polecatworks_app`):** Pure `#000000`
+  workstation with Propulsion Regime (`SOLID` | `HYBRID` | `LIQUID_REGEN`), Nozzle
+  Architecture (`DE_LAVAL_CONICAL` | `RAO_BELL` | `TOROIDAL_AEROSPIKE`), Monolithic
+  ShapeKernel Generator preset, camera preservation (`Reset View (R)`), depth-sorted
+  X-ray casing transparency, and longitudinal thrust-axis cross-section clipping.
 
 ## Repository Layout
 
 ```text
 polecat-works/
-├── polecat_core/                  # Rust + PyO3 + Rayon native engineering kernel
-│   └── src/
-│       ├── geom/                  # Sparse SDF bricks, Eikonal, Dual Contouring, TPMS/Helix, DFM, Diff, ICP Metrology
-│       ├── cam/                   # CNC turning/grooving/threading (.ngc) & LPBF slicer
-│       ├── fea/                   # Native cut-voxel hexahedral thermal + elastic PCG FEM
-│       ├── fluids/                # Two-phase coolant boiling & Tong/Sieder-Tate CHF solver
-│       ├── physics/               # Monte Carlo tolerances, MOC water-hammer, acoustics
-│       └── daq/                   # Lock-free telemetry ring buffer & real-time redlines
-├── polecat/
-│   ├── _version.py                # Release version ("1.0.2")
-│   ├── config.py                  # Pydantic v2 SI models: DesignRequirements, EngineState, ...
-│   ├── database.py                # SQLite schema, seed data, interpolation & query API
-│   ├── cli.py                     # Unified Polecat CLI (`polecat design`, `polecat status`)
-│   ├── solvers/                   # Ballistics, liquid bipropellant, aerospike, TVC/GNC, cryo chilldown & ignition transients
-│   ├── fluids/                    # Propellant feed network graph, NPSH, MOC transients
-│   ├── cad/                       # OpenCascade/build123d B-Rep STEP/DXF, hybrid SDF compiler, gimbal CAD
-│   ├── cam/                       # Python CNC & LPBF manufacturing pack orchestrator
-│   ├── fea/                       # Headless Gmsh C3D10 + CalculiX FEA & BESO topology optimization
-│   ├── daq/                       # Cold-flow qualification, C++17 / MicroPython redlines & Stage 36 As-Built Metrology
-│   ├── mission/                   # RocketPy 6-DOF closed-loop flight digital twin
-│   ├── calibration/               # Static-fire log ingestion & burn-rate calibration
-│   ├── memory/                    # SQLite design lineage, warm-start, & Stage 34 immutable revision vault
-│   ├── learning/                  # PyTorch surrogate, NSGA-II optimizer & retroactive engine
-│   ├── gui/                       # PySide6 Obsidian workstation (v1.0.2 multi-regime, depth-peeling X-Ray, Metrology UI)
-│   └── api/                       # FastAPI + WebSocket sidecar for desktop workstation
-├── desktop/                       # Tauri v2 + React + Three.js dark desktop workstation (`v1.0.2`)
-├── scripts/install_desktop.sh     # Ubuntu 26.04 LTS desktop launcher & full build installer
+├── Cargo.toml                     # Cargo workspace: polecat_gk, polecat_sk, polecat_rt/rust_compute
+├── polecat_gk/                    # Pure Rust rlib geometry kernel (zero Python deps)
+│   └── src/                       # sparse_grid, primitives, csg, eikonal, dual_contour, dfm_field, diff, metrology, cam/
+├── polecat_sk/                    # Rust rlib + PyO3 ShapeKernel depending on polecat_gk
+│   └── src/                       # modulations, base_shapes, aerospace, injector_crown, aerospace_fields, py_bindings
+├── polecat_rt/                    # Runtime Backbone
+│   ├── rust_compute/              # Rust PyO3 crate polecat_rt_core: voxel_fem, two_phase, physics, daq_ring
+│   └── python/polecat_rt/         # Python orchestration: config, database, solvers, fluids, cad_bridge, external_solvers, api
+├── polecatworks_app/              # Native Ubuntu 26.04 Wayland Tauri v2 + React + Three.js + ECharts desktop app
+├── logo_desktop.png               # Workstation desktop & window icon
+├── scripts/install_desktop.sh     # Builds polecat_sk + polecat_rt_core via maturin & polecatworks_app
 ├── data/                          # materials_propellants.db & polecat_memory.db
-└── tests/                         # Comprehensive Stage 30–36 & regression pytest suites
+└── tests/                         # Stages 1–37 & regression pytest suites
 ```
 
-## Download & Install Polecat Works v1.0.2 on Linux Ubuntu 26.04 LTS
+## Download & Install Polecat Works v1.1.0 on Linux Ubuntu 26.04 LTS
 
-Follow these steps to download, build, and install **Polecat Works (`v1.0.2`)** on **Ubuntu 26.04 LTS** (Wayland or X11).
+Follow these steps to download, build, and install **Polecat Works (`v1.1.0`)** on **Ubuntu 26.04 LTS** (Wayland or X11).
 
 ### 1. Install System Dependencies (APT, CalculiX, Gmsh, Compilers & Tauri GTK/WebKit)
 ```bash
@@ -83,38 +81,41 @@ sudo apt-get install -y \
 # Install uv for Python 3.12+ / 3.14 virtualenv & lockfile sync
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
-# Install Rust via rustup (compiles both polecat_core PyO3 kernel and Tauri v2 desktop shell)
+# Install Rust via rustup (compiles polecat_gk, polecat_sk, polecat_rt_core & Tauri v2)
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 
 # Load toolchains into current shell
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 ```
 
-### 3. Download / Clone Polecat Works `v1.0.2`
+### 3. Download / Clone Polecat Works `v1.1.0`
 ```bash
 git clone https://github.com/v7qf6bnt7w-alt/polecat-works.git polecat-works
 cd polecat-works
-git checkout v1.0.2
+git checkout v1.1.0
 ```
-*(Alternatively, download and extract the `polecat-works-v1.0.2.tar.gz` release archive and `cd` into `polecat-works/`.)*
+*(Alternatively, download and extract the `polecat-works-v1.1.0.tar.gz` release archive and `cd` into `polecat-works/`.)*
 
-### 4. Set Up Python Backend, Build `polecat_core` Rust Kernel & Seed Databases
+### 4. Build Both Rust Extensions (`polecat_sk` + `polecat_rt_core`) & Seed Databases
 ```bash
 uv sync
 VIRTUAL_ENV="$(pwd)/.venv" PATH="$HOME/.cargo/bin:$PATH" \
-  uvx maturin develop --release -m polecat_core/Cargo.toml
+  uvx maturin develop --release -m polecat_sk/Cargo.toml
+VIRTUAL_ENV="$(pwd)/.venv" PATH="$HOME/.cargo/bin:$PATH" \
+  uvx maturin develop --release -m polecat_rt/rust_compute/Cargo.toml
+uv pip install --no-deps -e .
 uv run polecat-seed-db
 ```
 
-### 5. Build & Install the Desktop Workstation
-You can run everything (Rust PyO3 kernel + database seed + Tauri v2 build + desktop launcher) in one command:
+### 5. Build & Install `polecatworks_app` Desktop Workstation
+Run everything (dual `maturin` builds + database seed + Tauri v2 build + desktop launcher) in one command:
 ```bash
 chmod +x scripts/install_desktop.sh
 ./scripts/install_desktop.sh --full
 ```
 Or run step-by-step:
 ```bash
-cd desktop
+cd polecatworks_app
 npm install
 npm run build
 
@@ -123,34 +124,40 @@ cd src-tauri
 cargo build --release
 cd ../..
 
-# Install the Ubuntu 26.04 LTS application launcher icon & desktop entry
+# Install the Ubuntu 26.04 LTS application launcher (logo_desktop.png)
 ./scripts/install_desktop.sh
 ```
-*(Optional)* To install the bundled `.deb` package system-wide after `cargo tauri build`:
+*(Optional)* To install the bundled `.deb` package system-wide:
 ```bash
-sudo apt install ./desktop/src-tauri/target/release/bundle/deb/*.deb
+sudo apt install ./polecatworks_app/src-tauri/target/release/bundle/deb/*.deb
 ```
 
 ### 6. Verify Installation & Launch
 ```bash
 uv run polecat --help
-uv run python -c "import polecat, polecat_core; print(polecat.__version__, polecat_core.version())"
-uv run pytest polecat/tests/test_config.py polecat/tests/test_database.py -q
-uv run polecat-gui
+uv run python -c "import polecat_rt, polecat_sk, polecat_rt_core; print(polecat_rt.__version__, polecat_sk.version(), polecat_rt_core.version())"
+uv run pytest tests/test_config.py tests/test_database.py tests/test_stage37_shapekernel_and_architecture.py -q
+./polecatworks_app/src-tauri/target/release/polecat-works-desktop
 ```
 
 ## Quick Start
 
 ```bash
-uv sync                      # create .venv with runtime + dev deps
-uv run polecat-seed-db       # build data/materials_propellants.db
-uv run pytest                # full test suite
-uv run ruff check . && uv run mypy polecat
-cargo clippy --manifest-path polecat_core/Cargo.toml -- -D warnings
+uv sync                                        # create .venv with runtime + dev deps
+uv run polecat-seed-db                         # build data/materials_propellants.db
+uv run pytest                                  # full test suite
+uv run ruff check . && uv run mypy polecat_rt/python/polecat_rt
+cargo clippy --workspace -- -D warnings && cargo test --workspace
 ```
 
 ```python
-from polecat import DesignRequirements, EngineState, get_material_props, get_propellant_props
+from polecat_rt import (
+    DesignRequirements,
+    EngineState,
+    build_monolithic_injector_crown,
+    get_material_props,
+    get_propellant_props,
+)
 
 req = DesignRequirements(
     target_avg_thrust_N=250.0,
@@ -163,8 +170,6 @@ req = DesignRequirements(
     nozzle_material_id="Isomolded_Graphite",
 )
 state = EngineState(requirements=req)
-
-al = get_material_props("Al_6061_T6", 398.15)  # interpolated, SI
-kn = get_propellant_props("KNSO")
-print(al.yield_strength_Pa, kn.c_star_delivered_m_s)
+crown = build_monolithic_injector_crown(tpms_type="gyroid", glb_path="outputs/crown.glb")
+print(crown.enclosed_volume_cm3, crown.overhang_area_pct, crown.dfm_passed)
 ```
