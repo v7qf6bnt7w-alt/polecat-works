@@ -7,7 +7,10 @@ import {
   DesignRunRequest,
   EngineCycle,
   FeedArchitecture,
+  GeometryKernelMode,
   NozzleArchitecture,
+  PicoGKPreset,
+  PicoGKVoxelKernelPayload,
   PropulsionRegime,
   RunProgressEvent,
   RunSummaryPayload,
@@ -19,6 +22,15 @@ import { TestStandLive } from "./components/TestStandLive";
 
 const API_BASE = "http://127.0.0.1:8765";
 const WS_BASE = "ws://127.0.0.1:8765";
+
+function derivePresetFromParams(
+  regime: PropulsionRegime,
+  nozzleArch?: NozzleArchitecture
+): PicoGKPreset {
+  if (nozzleArch === "TOROIDAL_AEROSPIKE") return "aerospike_plug";
+  if (regime === "LIQUID_REGEN") return "regen_jacket_lattice";
+  return "hollow_nozzle";
+}
 
 export const App: React.FC = () => {
   const [workspaceMode, setWorkspaceMode] = useState<"design" | "test_stand">("design");
@@ -61,7 +73,54 @@ export const App: React.FC = () => {
     aerospike_expansion_ratio: 18.0,
     oxidizer_tank_pressure_Pa: 5.5e6,
     hybrid_port_geometry: "SINGLE_PORT",
+    geometry_kernel: "PICOGK_OPENVDB",
   });
+
+  const activePicoPreset = derivePresetFromParams(
+    form.propulsion_regime,
+    form.nozzle_architecture
+  );
+
+  const handlePicoPresetChange = (preset: PicoGKPreset) => {
+    const matchingLiquid = (catalog?.propellant_pairs ?? []).filter(
+      (p) => p.regime === "LIQUID_REGEN"
+    );
+    setForm((prev) => {
+      if (preset === "aerospike_plug") {
+        return {
+          ...prev,
+          nozzle_architecture: "TOROIDAL_AEROSPIKE",
+          manufacturing_profile: "METAL_LPBF",
+        };
+      }
+      if (preset === "regen_jacket_lattice") {
+        return {
+          ...prev,
+          propulsion_regime: "LIQUID_REGEN",
+          propellant_pair_id:
+            prev.propulsion_regime === "LIQUID_REGEN"
+              ? prev.propellant_pair_id ?? matchingLiquid[0]?.pair_id ?? "LOX/Ethanol_E100"
+              : matchingLiquid[0]?.pair_id ?? "LOX/Ethanol_E100",
+          of_ratio:
+            prev.propulsion_regime === "LIQUID_REGEN"
+              ? prev.of_ratio ?? matchingLiquid[0]?.of_nominal ?? 1.6
+              : matchingLiquid[0]?.of_nominal ?? 1.6,
+          nozzle_architecture:
+            prev.nozzle_architecture === "TOROIDAL_AEROSPIKE"
+              ? "RAO_BELL"
+              : (prev.nozzle_architecture ?? "RAO_BELL"),
+          manufacturing_profile: "METAL_LPBF",
+          max_outer_diameter_m: Math.max(prev.max_outer_diameter_m, 0.075),
+        };
+      }
+      return {
+        ...prev,
+        propulsion_regime:
+          prev.propulsion_regime === "LIQUID_REGEN" ? "SOLID" : prev.propulsion_regime,
+        nozzle_architecture: "RAO_BELL",
+      };
+    });
+  };
 
   const handleRegimeChange = (nextRegime: PropulsionRegime) => {
     const matchingPairs = (catalog?.propellant_pairs ?? []).filter(
@@ -108,6 +167,10 @@ export const App: React.FC = () => {
   const [runSummary, setRunSummary] = useState<RunSummaryPayload | null>(null);
   const [shapeKernelCrown, setShapeKernelCrown] = useState<ShapeKernelCrownPayload | null>(null);
   const [generatingCrown, setGeneratingCrown] = useState(false);
+  const [picoResult, setPicoResult] = useState<PicoGKVoxelKernelPayload | null>(null);
+  const [picoWallMm, setPicoWallMm] = useState<number>(4.5);
+  const [picoVoxelMm, setPicoVoxelMm] = useState<number>(1.25);
+  const [generatingPico, setGeneratingPico] = useState(false);
 
   const [logs, setLogs] = useState<string[]>([
     "[Polecat Works] Connected to FastAPI sidecar (127.0.0.1:8765).",
@@ -196,6 +259,7 @@ export const App: React.FC = () => {
   const executeDesignRun = async () => {
     setRunning(true);
     setShapeKernelCrown(null);
+    setPicoResult(null);
     setProgressPct(2);
     setActiveStage("Submitting");
     try {
@@ -231,6 +295,7 @@ export const App: React.FC = () => {
 
   const generateMonolithicCrown = async () => {
     setGeneratingCrown(true);
+    setPicoResult(null);
     setActiveStage("ShapeKernel Crown");
     appendLog("[ShapeKernel] Compiling MonolithicInjectorCrown via polecat_sk (Rust SDF)...");
     try {
@@ -263,6 +328,137 @@ export const App: React.FC = () => {
       appendLog(`[ERROR] ShapeKernel preset failed: ${String(err)}`);
     } finally {
       setGeneratingCrown(false);
+    }
+  };
+
+  const generatePicoGKAssembly = async () => {
+    setGeneratingPico(true);
+    setShapeKernelCrown(null);
+    const kMode: GeometryKernelMode = form.geometry_kernel ?? "PICOGK_OPENVDB";
+    setActiveStage(`Kernel Router (${kMode})`);
+    appendLog(
+      `[KernelRouter] Compiling ${activePicoPreset} via ${kMode} (OD=${Math.round(form.max_outer_diameter_m * 1000)} mm, wall=${picoWallMm.toFixed(1)} mm, vx=${picoVoxelMm.toFixed(2)} mm)...`
+    );
+    try {
+      const matId =
+        form.propulsion_regime === "LIQUID_REGEN" && form.liner_material
+          ? form.liner_material
+          : form.casing_material_id;
+      const resp = await fetch(`${API_BASE}/api/picogk/voxel-kernel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kernel_mode: kMode,
+          preset: activePicoPreset,
+          outer_diameter_m: form.max_outer_diameter_m,
+          length_m: Math.max(0.10, form.max_outer_diameter_m * 2.2),
+          wall_thickness_m: picoWallMm * 1e-3,
+          throat_ratio: 0.42,
+          coolant_channel_count: form.coolant_channel_count ?? 24,
+          helical_twist_deg: form.helical_twist_deg ?? 18.0,
+          truncation_fraction: form.aerospike_truncation_fraction ?? 0.32,
+          voxel_size_mm: picoVoxelMm,
+          material_id: matId,
+          chamber_pressure_Pa: form.design_chamber_pressure_Pa,
+          propulsion_regime: form.propulsion_regime,
+          nozzle_architecture: form.nozzle_architecture ?? "RAO_BELL",
+          run_fem: true,
+          export_vdb: true,
+        }),
+      });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const data: PicoGKVoxelKernelPayload = await resp.json();
+      setPicoResult(data);
+      setRunSummary((prev) => {
+        const sMax = data.fem?.s_vm_max_pa ?? prev?.S_vm_max_Pa ?? 9.2e7;
+        const allow = data.fem?.allowable_stress_pa ?? prev?.allowable_stress_Pa ?? 2.4e8;
+        const fos = data.fem?.fos_actual ?? prev?.fos_actual ?? allow / Math.max(1, sMax);
+        const tMin = data.fem?.min_temp_k ?? prev?.temp_min_k ?? 310;
+        const tMax = data.fem?.max_temp_k ?? prev?.temp_max_k ?? 760;
+        return {
+          ...(prev ?? {
+            run_id: data.pico_id,
+            status: data.dfm.dfm_passed ? "CONVERGED" : "DFM_HOLD",
+            impulse_class: "K",
+            t_s: [0, 0.5, 1.0, 1.5, 2.0],
+            Pc_bar: [42, 48.5, 50, 48, 0],
+            F_thrust_N: [690, 790, 820, 780, 0],
+            Kn: [165, 178, 182, 175, 0],
+            total_impulse_Ns: 1600,
+            dry_mass_kg: 1.25,
+            propellant_mass_fraction: 0.56,
+            barlow_hoop_stress_Pa: sMax * 0.85,
+            required_safety_factor: form.safety_factor,
+            safety_margin: fos - 1.0,
+            peak_stress_coords_m: [form.max_outer_diameter_m * 0.42, 0, 0],
+            thermal_soak_margin: 0.14,
+            peak_casing_temp_K: tMax * 0.65,
+            peak_nozzle_temp_K: tMax,
+            dfm_violations: [],
+            mc_worst_case_fos: fos * 0.94,
+            mc_nominal_fos: fos,
+            mc_sampled_fos: [fos * 0.95, fos * 0.98, fos, fos * 1.03, fos * 1.06],
+            mc_sampled_von_mises_mpa: [sMax * 1e-6],
+            artifacts: {},
+          }),
+          run_id: data.pico_id,
+          propulsion_regime: form.propulsion_regime,
+          nozzle_architecture: form.nozzle_architecture ?? "RAO_BELL",
+          S_vm_max_Pa: sMax,
+          allowable_stress_Pa: allow,
+          fos_actual: fos,
+          von_mises_min_pa: sMax * 0.28,
+          von_mises_max_pa: sMax,
+          temp_min_k: tMin,
+          temp_max_k: tMax,
+          dfm_passed: data.dfm.dfm_passed,
+          dfm_profile: `${data.backend_used} + polecat_gk`,
+          dfm_checks: [
+            {
+              check_name: "polecat_gk SDF Overhang (<=45 deg)",
+              passed: data.dfm.overhang_area_pct <= 15.0,
+              observed_value: data.dfm.overhang_area_pct,
+              limit_value: 15.0,
+              units: "%",
+              message: `Mesh overhang: ${data.dfm.mesh_overhang_pct.toFixed(1)}%`,
+            },
+            {
+              check_name: "polecat_gk Min Wall (>=0.70 mm)",
+              passed: data.dfm.min_wall_thickness_mm >= 0.7,
+              observed_value: data.dfm.min_wall_thickness_mm,
+              limit_value: 0.7,
+              units: "mm",
+              message: "Verified on matched SparseField",
+            },
+            {
+              check_name: "voxel_fem.rs Structural FoS",
+              passed: fos >= form.safety_factor,
+              observed_value: fos,
+              limit_value: form.safety_factor,
+              units: "x",
+              message: `${data.fem?.cell_count ?? 0} cut-voxel cells`,
+            },
+          ],
+          artifacts: {
+            ...(prev?.artifacts ?? {}),
+            assembly_glb: data.glb_url,
+          },
+        };
+      });
+      setActiveStage("Kernel Ready");
+      appendLog(
+        `[KernelRouter] ${data.backend_used} (${data.preset}): ${data.triangle_count} tris, ` +
+          `vol=${data.enclosed_volume_cm3.toFixed(1)} cm³, DFM=${data.dfm.dfm_passed ? "PASS" : "WARN"}` +
+          (data.fem
+            ? `, S_vm=${(data.fem.s_vm_max_pa * 1e-6).toFixed(1)} MPa (FoS ${data.fem.fos_actual.toFixed(2)})`
+            : "")
+      );
+    } catch (err) {
+      appendLog(`[ERROR] Kernel Router compile failed: ${String(err)}`);
+    } finally {
+      setGeneratingPico(false);
     }
   };
 
@@ -858,6 +1054,26 @@ export const App: React.FC = () => {
                 </select>
               </label>
 
+              <label className="block">
+                <span className="text-slate-400">Geometry Kernel</span>
+                <select
+                  value={form.geometry_kernel ?? "PICOGK_OPENVDB"}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      geometry_kernel: e.target.value as GeometryKernelMode,
+                    })
+                  }
+                  className="mt-1 w-full rounded bg-[#0B0F19] border border-slate-700 px-2 py-1.5 text-[11px]"
+                >
+                  <option value="POLECAT_NATIVE">POLECAT_NATIVE (polecat_gk + polecat_sk)</option>
+                  <option value="PICOGK_OPENVDB">
+                    PICOGK_OPENVDB ({catalog?.picogk_available ? "picogk.26.so Live" : "Fallback SDF"})
+                  </option>
+                  <option value="HYBRID_FUSION">HYBRID_FUSION (OpenVDB + polecat_sk)</option>
+                </select>
+              </label>
+
               {form.propulsion_regime === "SOLID" && (
                 <label className="flex items-center gap-2 pt-1">
                   <input
@@ -880,14 +1096,78 @@ export const App: React.FC = () => {
                 : `Execute ${form.propulsion_regime === "LIQUID_REGEN" ? "Liquid Regen" : form.propulsion_regime === "HYBRID" ? "Hybrid Motor" : "Stages 1–11"} Pipeline`}
             </button>
 
-            {/* Stage 37 Monolithic ShapeKernel Generator Preset */}
-            <div className="space-y-1.5 rounded border border-[#242424] bg-[#0D0D0D] p-2 font-telemetry text-[11px]">
+            {/* Stage 37 / 40 Homogenized PicoGK OpenVDB + ShapeKernel Card */}
+            <div className="space-y-2 rounded border border-[#242424] bg-[#0D0D0D] p-2.5 font-telemetry text-[11px]">
               <div className="flex items-center justify-between">
-                <span className="font-bold uppercase tracking-wider text-amber-400">
-                  ShapeKernel Preset
+                <span className="font-bold uppercase tracking-wider text-sky-400">
+                  PicoGK OpenVDB &amp; ShapeKernel
                 </span>
-                <span className="text-[10px] text-[#9CA3AF]">polecat_sk</span>
+                <span className="text-[10px] text-amber-400">
+                  {form.geometry_kernel ?? "PICOGK_OPENVDB"}
+                </span>
               </div>
+
+              <div className="grid grid-cols-3 gap-1 rounded bg-[#000000] border border-[#242424] p-0.5 text-[10px]">
+                {(
+                  [
+                    { id: "regen_jacket_lattice", label: "Regen+Lat" },
+                    { id: "hollow_nozzle", label: "Hollow Nzl" },
+                    { id: "aerospike_plug", label: "Aerospike" },
+                  ] as { id: PicoGKPreset; label: string }[]
+                ).map((pr) => (
+                  <button
+                    key={pr.id}
+                    type="button"
+                    onClick={() => handlePicoPresetChange(pr.id)}
+                    className={`py-1 rounded text-center transition-colors ${
+                      activePicoPreset === pr.id
+                        ? "bg-sky-500 text-slate-950 font-bold"
+                        : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    {pr.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 text-[10px]">
+                <label>
+                  <span className="text-slate-400">Wall [mm]</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={2.0}
+                    max={25.0}
+                    value={picoWallMm}
+                    onChange={(e) => setPicoWallMm(Number(e.target.value))}
+                    className="mt-0.5 w-full rounded bg-[#0B0F19] border border-slate-700 px-1.5 py-1"
+                  />
+                </label>
+                <label>
+                  <span className="text-slate-400">Voxel [mm]</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min={0.5}
+                    max={3.0}
+                    value={picoVoxelMm}
+                    onChange={(e) => setPicoVoxelMm(Number(e.target.value))}
+                    className="mt-0.5 w-full rounded bg-[#0B0F19] border border-slate-700 px-1.5 py-1"
+                  />
+                </label>
+              </div>
+
+              <button
+                type="button"
+                disabled={generatingPico}
+                onClick={generatePicoGKAssembly}
+                className="w-full py-1.5 rounded bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-bold text-[11px] uppercase tracking-wide"
+              >
+                {generatingPico
+                  ? "Compiling Voxel Assembly..."
+                  : "Compile Voxel Kernel Assembly"}
+              </button>
+
               <button
                 type="button"
                 disabled={generatingCrown}
@@ -898,6 +1178,44 @@ export const App: React.FC = () => {
                   ? "Compiling ShapeKernel..."
                   : "Monolithic ShapeKernel Generator"}
               </button>
+
+              {picoResult && (
+                <div className="space-y-0.5 pt-1 border-t border-[#242424] text-[10px] text-[#9CA3AF]">
+                  <div className="flex items-center justify-between text-[#F5F5F5]">
+                    <span>{picoResult.backend_used}</span>
+                    <span
+                      className={
+                        picoResult.dfm.dfm_passed ? "text-emerald-400 font-bold" : "text-amber-300 font-bold"
+                      }
+                    >
+                      {picoResult.dfm.dfm_passed ? "DFM PASS" : "DFM CHECK"}
+                    </span>
+                  </div>
+                  <div>
+                    Vol: {picoResult.enclosed_volume_cm3.toFixed(1)} cm³ • {picoResult.triangle_count} tris
+                  </div>
+                  <div>
+                    Overhang: {picoResult.dfm.overhang_area_pct.toFixed(1)}% • Min Wall{" "}
+                    {picoResult.dfm.min_wall_thickness_mm.toFixed(2)} mm
+                  </div>
+                  {picoResult.fem && (
+                    <div className="text-sky-300">
+                      S_vm: {(picoResult.fem.s_vm_max_pa * 1e-6).toFixed(1)} MPa • FoS{" "}
+                      {picoResult.fem.fos_actual.toFixed(2)} • T_max {picoResult.fem.max_temp_k.toFixed(0)} K
+                    </div>
+                  )}
+                  {picoResult.vdb_url && (
+                    <a
+                      href={`${API_BASE}${picoResult.vdb_url}`}
+                      download={`${picoResult.pico_id}.vdb`}
+                      className="inline-block text-emerald-400 hover:underline pt-0.5"
+                    >
+                      Download OpenVDB (.vdb)
+                    </a>
+                  )}
+                </div>
+              )}
+
               {shapeKernelCrown && (
                 <div className="space-y-0.5 pt-1 text-[10px] text-[#9CA3AF]">
                   <div className="text-[#F5F5F5]">
@@ -931,8 +1249,14 @@ export const App: React.FC = () => {
           aerospikeTruncationPct={Math.round((form.aerospike_truncation_fraction ?? 0.32) * 100)}
           coolantChannelCount={form.coolant_channel_count ?? 32}
           helicalTwistDeg={form.helical_twist_deg ?? 15.0}
-          customGlbUrl={shapeKernelCrown?.glb_url ?? null}
-          customTitle={shapeKernelCrown ? `SHAPEKERNEL • ${shapeKernelCrown.crown_id}` : null}
+          customGlbUrl={picoResult?.glb_url ?? shapeKernelCrown?.glb_url ?? null}
+          customTitle={
+            picoResult
+              ? `${picoResult.backend_used} • ${picoResult.preset}`
+              : shapeKernelCrown
+                ? `SHAPEKERNEL • ${shapeKernelCrown.crown_id}`
+                : null
+          }
         />
 
         {/* Right ECharts Ballistics, DFM/MC & Pareto Frontier Drawer */}

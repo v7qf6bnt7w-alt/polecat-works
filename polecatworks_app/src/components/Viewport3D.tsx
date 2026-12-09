@@ -1097,6 +1097,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       glbUrl,
       (gltf: GLTF) => {
         if (cancelled) return;
+        const ctrl = controlsRef.current;
+        const savedPos = ctrl ? ctrl.object.position.clone() : null;
+        const savedTarget = ctrl ? ctrl.target.clone() : null;
         const extracted: ParsedPartMesh[] = [];
         gltf.scene.updateMatrixWorld(true);
         gltf.scene.traverse((obj: THREE.Object3D) => {
@@ -1115,6 +1118,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         });
         setLoadedParts(extracted.length > 0 ? extracted : null);
         setLoadingGlb(false);
+        if (ctrl && savedPos && savedTarget) {
+          requestAnimationFrame(() => {
+            ctrl.object.position.copy(savedPos);
+            ctrl.target.copy(savedTarget);
+            ctrl.update();
+          });
+        }
       },
       undefined,
       () => {

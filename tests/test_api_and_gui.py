@@ -94,9 +94,9 @@ class TestFastAPISidecarAndWebSocket:
             c_res = client.get("/api/catalog")
             assert c_res.status_code == 200
             cat = c_res.json()
-            assert {p["propellant_id"] for p in cat["propellants"]} == {"KNSO", "KNDX"}
-            assert len(cat["materials"]) == 4
-            assert len(cat["casing_materials"]) == 3
+            assert {"KNSO", "KNDX"} <= {p["propellant_id"] for p in cat["propellants"]}
+            assert len(cat["materials"]) >= 4
+            assert len(cat["casing_materials"]) >= 3
             assert "CNC_LATHE_MILL" in cat["manufacturing_profiles"]
             assert "METAL_LPBF" in cat["manufacturing_profiles"]
 

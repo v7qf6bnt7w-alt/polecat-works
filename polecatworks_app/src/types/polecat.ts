@@ -23,6 +23,8 @@ export type ClosureType =
   | "BOLTED_FLANGE"
   | "SNAP_RING";
 export type NozzleArchitecture = "CONICAL" | "RAO_BELL" | "TOROIDAL_AEROSPIKE";
+export type GeometryKernelMode = "POLECAT_NATIVE" | "PICOGK_OPENVDB" | "HYBRID_FUSION";
+export type PicoGKPreset = "regen_jacket_lattice" | "hollow_nozzle" | "aerospike_plug";
 
 export interface CatalogPropellantPairItem {
   pair_id: string;
@@ -56,6 +58,8 @@ export interface CatalogResponse {
   materials: CatalogMaterialItem[];
   casing_materials: CatalogMaterialItem[];
   manufacturing_profiles: string[];
+  geometry_kernels?: GeometryKernelMode[];
+  picogk_available?: boolean;
   active_calibration_version: string;
 }
 
@@ -91,6 +95,7 @@ export interface DesignRunRequest {
   aerospike_expansion_ratio?: number;
   oxidizer_tank_pressure_Pa?: number;
   hybrid_port_geometry?: "SINGLE_PORT" | "WAGON_WHEEL";
+  geometry_kernel?: GeometryKernelMode;
 }
 
 export interface DFMCheckItem {
@@ -602,4 +607,45 @@ export interface ShapeKernelCrownPayload {
   ox_manifold_tail_area_mm2: number;
   fuel_manifold_inlet_area_mm2: number;
   rib_helix_angle_deg: number;
+}
+
+export interface PicoGKKernelDfmPayload {
+  overhang_area_pct: number;
+  min_wall_thickness_mm: number;
+  trapped_pocket_count: number;
+  max_overhang_angle_deg: number;
+  mesh_overhang_pct: number;
+  dfm_passed: boolean;
+}
+
+export interface PicoGKKernelFemPayload {
+  s_vm_max_pa: number;
+  s_vm_p99_pa: number;
+  allowable_stress_pa: number;
+  fos_actual: number;
+  max_temp_k: number;
+  min_temp_k: number;
+  max_displacement_m: number;
+  cell_count: number;
+  converged: boolean;
+  elapsed_ms: number;
+}
+
+export interface PicoGKVoxelKernelPayload {
+  artifact_id: string;
+  pico_id: string;
+  kernel_mode: GeometryKernelMode;
+  backend_used: string;
+  picogk_native_loaded: boolean;
+  preset: PicoGKPreset;
+  glb_url: string;
+  vdb_url: string | null;
+  vertex_count: number;
+  triangle_count: number;
+  enclosed_volume_cm3: number;
+  voxel_size_mm: number;
+  part_names: string[];
+  dfm: PicoGKKernelDfmPayload;
+  fem: PicoGKKernelFemPayload | null;
+  elapsed_ms: number;
 }

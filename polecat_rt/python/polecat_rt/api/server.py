@@ -50,6 +50,14 @@ from polecat_rt.cad_bridge.dfm_validator import (
 )
 from polecat_rt.cad_bridge.drawing_pack import DrawingPackResult, generate_drawing_pack
 from polecat_rt.cad_bridge.generator import generate_motor_cad
+from polecat_rt.cad_bridge.kernel_router import (
+    GeometryKernelMode,
+    KernelAssemblyRequest,
+    PicoGKPreset,
+    build_picogk_voxel_assembly,
+    is_picogk_available,
+    route_geometry_kernel,
+)
 from polecat_rt.cad_bridge.liquid_generator import generate_liquid_regen_cad
 from polecat_rt.cad_bridge.mesh_exporter import export_cad_and_fea_glb
 from polecat_rt.cad_bridge.shape_kernel import build_monolithic_injector_crown
@@ -146,8 +154,10 @@ __all__ = [
     "DesignRunSubmittedResponse",
     "FluidsEvalRequest",
     "HealthResponse",
+    "PicoGKVoxelKernelRequest",
     "RunProgressEvent",
     "app",
+    "build_picogk_voxel_assembly",
     "create_app",
     "main",
 ]
@@ -236,6 +246,8 @@ class CatalogResponse(BaseModel):
     materials: list[CatalogMaterialItem]
     casing_materials: list[CatalogMaterialItem]
     manufacturing_profiles: list[str]
+    geometry_kernels: list[str] = Field(default_factory=list)
+    picogk_available: bool = False
     active_calibration_version: str
 
 
@@ -259,6 +271,47 @@ class VehicleAirframePayload(BaseModel):
             fin_count=self.fin_count,
             rail_length_m=self.rail_length_m,
             launch_altitude_m=self.launch_altitude_m,
+        )
+
+
+class PicoGKVoxelKernelRequest(BaseModel):
+    """Payload accepted by ``POST /api/picogk/voxel-kernel``."""
+
+    kernel_mode: GeometryKernelMode = GeometryKernelMode.PICOGK_OPENVDB
+    preset: PicoGKPreset = PicoGKPreset.REGEN_JACKET_LATTICE
+    outer_diameter_m: float = Field(default=0.075, ge=0.015, le=2.0)
+    length_m: float = Field(default=0.18, ge=0.06, le=3.0)
+    wall_thickness_m: float = Field(default=0.0045, ge=0.0015, le=0.05)
+    throat_ratio: float = Field(default=0.42, ge=0.22, le=0.78)
+    coolant_channel_count: int = Field(default=24, ge=8, le=120)
+    helical_twist_deg: float = Field(default=18.0, ge=0.0, le=45.0)
+    truncation_fraction: float = Field(default=0.32, ge=0.15, le=0.80)
+    voxel_size_mm: float = Field(default=1.25, ge=0.35, le=4.0)
+    material_id: str = "Al_6061_T6"
+    chamber_pressure_Pa: float = Field(default=5.0e6, ge=2.0e5, le=3.0e7)
+    propulsion_regime: PropulsionRegime = PropulsionRegime.LIQUID_REGEN
+    nozzle_architecture: NozzleArchitecture = NozzleArchitecture.RAO_BELL
+    run_fem: bool = True
+    export_vdb: bool = True
+
+    def to_kernel_request(self) -> KernelAssemblyRequest:
+        return KernelAssemblyRequest(
+            kernel_mode=self.kernel_mode,
+            preset=self.preset,
+            outer_diameter_m=self.outer_diameter_m,
+            length_m=self.length_m,
+            wall_thickness_m=self.wall_thickness_m,
+            throat_ratio=self.throat_ratio,
+            coolant_channel_count=self.coolant_channel_count,
+            helical_twist_deg=self.helical_twist_deg,
+            truncation_fraction=self.truncation_fraction,
+            voxel_size_mm=self.voxel_size_mm,
+            material_id=self.material_id,
+            chamber_pressure_Pa=self.chamber_pressure_Pa,
+            propulsion_regime=self.propulsion_regime,
+            nozzle_architecture=self.nozzle_architecture,
+            run_fem=self.run_fem,
+            export_vdb=self.export_vdb,
         )
 
 
@@ -299,6 +352,7 @@ class DesignRunRequest(BaseModel):
     aerospike_expansion_ratio: float = Field(default=18.0, ge=4.0, le=80.0)
     oxidizer_tank_pressure_Pa: float = Field(default=5.5e6, ge=2.5e6, le=9.0e6)
     hybrid_port_geometry: HybridPortGeometry = HybridPortGeometry.SINGLE_PORT
+    geometry_kernel: GeometryKernelMode = GeometryKernelMode.POLECAT_NATIVE
 
     def to_design_requirements(self) -> DesignRequirements:
         liquid_cfg: LiquidEngineConfig | None = None
@@ -1836,6 +1890,8 @@ def create_app(
             materials=mats,
             casing_materials=casing_mats,
             manufacturing_profiles=[p.value for p in ManufacturingProfile],
+            geometry_kernels=[m.value for m in GeometryKernelMode],
+            picogk_available=is_picogk_available(),
             active_calibration_version=_get_active_calibration_version(p_db, m_db),
         )
 
@@ -2379,6 +2435,24 @@ def create_app(
         except WebSocketDisconnect:
             return
 
+    @api.post("/api/picogk/voxel-kernel")
+    async def run_picogk_voxel_kernel(
+        payload: PicoGKVoxelKernelRequest | None = None,
+    ) -> dict[str, Any]:
+        req_model = payload or PicoGKVoxelKernelRequest()
+        try:
+            res = route_geometry_kernel(
+                req_model.to_kernel_request(),
+                output_root=out_root,
+                db_path=_prop_path(),
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Unified kernel router failed ({req_model.kernel_mode.value}): {exc}",
+            ) from exc
+        return res.to_api_dict()
+
     @api.post("/api/shapekernel/monolithic-crown")
     async def generate_shapekernel_monolithic_crown(
         payload: dict[str, Any] | None = None,
@@ -2501,6 +2575,7 @@ def create_app(
         media_map = {
             ".glb": "model/gltf-binary",
             ".stl": "model/stl",
+            ".vdb": "application/octet-stream",
             ".step": "application/step",
             ".dxf": "application/dxf",
             ".pdf": "application/pdf",
