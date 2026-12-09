@@ -40,3 +40,9 @@ __pycache__/
 *.rlib
 *.so
 *.a
+# Runtime PicoGK / Dual-Contouring binary artifacts
+*.glb
+*.vdb
+outputs/
+data/*.db-shm
+data/*.db-wal
