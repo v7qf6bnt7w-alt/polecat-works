@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Install Ubuntu 26.04 LTS desktop launcher and build Polecat Works v1.1.0 (4-pillar workspace)
+# Install Ubuntu 26.04 LTS desktop launcher and build Polecat Works v1.2.0 (4-pillar workspace)
 POLECAT_VERSION="1.1.0"
 ENABLE_AUTOSTART=0
 BUILD_RUST=0

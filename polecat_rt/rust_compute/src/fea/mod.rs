@@ -7,7 +7,8 @@ use pyo3::prelude::*;
 use polecat_gk::sparse_grid::SparseFieldData;
 
 use crate::fea::voxel_fem::{
-    FixConstraintMode, OrthotropicElasticity, VoxelFemConfig, VoxelFemSolutionData, solve_voxel_fem,
+    AnisotropicConductivity, FixConstraintMode, OrthotropicElasticity, VoxelFemConfig,
+    VoxelFemSolutionData, solve_voxel_fem,
 };
 
 /// Solved octree cut-voxel Finite Cell 3D thermal & thermo-elastic FEA solution.
@@ -211,6 +212,9 @@ impl PyVoxelFemSolution {
     pcg_tol=1.0e-7,
     max_pcg_iters=4000,
     orthotropic_stiffness=None,
+    anisotropic_conductivity=None,
+    coolant_htc_z_w_m2k=Vec::new(),
+    coolant_temp_z_k=Vec::new(),
 ))]
 pub fn solve_native_voxel_fem(
     py: Python<'_>,
@@ -249,6 +253,9 @@ pub fn solve_native_voxel_fem(
     pcg_tol: f64,
     max_pcg_iters: usize,
     orthotropic_stiffness: Option<[f64; 9]>,
+    anisotropic_conductivity: Option<[f64; 3]>,
+    coolant_htc_z_w_m2k: Vec<(f32, f32)>,
+    coolant_temp_z_k: Vec<(f32, f32)>,
 ) -> PyResult<PyVoxelFemSolution> {
     let parsed_fix = FixConstraintMode::parse(fix_mode)
         .map_err(pyo3::exceptions::PyValueError::new_err)?;
@@ -262,6 +269,11 @@ pub fn solve_native_voxel_fem(
         g_rt_pa: arr[6],
         g_rz_pa: arr[7],
         g_tz_pa: arr[8],
+    });
+    let aniso_cond = anisotropic_conductivity.map(|arr| AnisotropicConductivity {
+        k_r_w_mk: arr[0],
+        k_theta_w_mk: arr[1],
+        k_z_w_mk: arr[2],
     });
     let cfg = VoxelFemConfig {
         youngs_modulus_pa,
@@ -296,6 +308,9 @@ pub fn solve_native_voxel_fem(
         pressure_z_pa,
         fix_mode: parsed_fix,
         orthotropic,
+        anisotropic_conductivity: aniso_cond,
+        coolant_htc_z_w_m2k,
+        coolant_temp_z_k,
         pcg_tol,
         max_pcg_iters,
     };

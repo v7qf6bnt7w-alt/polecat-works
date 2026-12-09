@@ -579,8 +579,15 @@ function normalizePartName(rawName: string): PartName | null {
   if (lower.includes("coax_return")) return "coax_return";
   if (lower.includes("impeller")) return "impeller";
   if (lower.includes("volute")) return "volute";
-  if (lower.includes("cooling_channel")) return "cooling_channels";
+  if (lower.includes("wet_fluid") || lower.includes("cooling_channel")) return "cooling_channels";
   if (lower.includes("injector")) return "injector_plate";
+  if (
+    lower.includes("monolithic_body") ||
+    lower.includes("inlet_port") ||
+    lower.includes("gimbal_lug")
+  ) {
+    return "outer_cowl";
+  }
   if (lower.includes("regen") || lower.includes("liner")) return "regen_liner";
   if (lower.includes("jacket")) return "outer_jacket";
   if (lower.includes("forward") || lower.includes("bulkhead")) return "forward_bulkhead";

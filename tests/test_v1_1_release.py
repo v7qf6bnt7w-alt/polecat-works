@@ -1,4 +1,4 @@
-"""Polecat Works v1.1.0 Official Release & Stage 40 Verification Suite.
+"""Polecat Works v1.2.0 Official Release & Stage 40 Verification Suite.
 
 Validates:
 1. Analytical surface segmentation (Plane, Cylinder, Cone, Sphere, Torus,
@@ -9,7 +9,7 @@ Validates:
 3. Hybrid HYBRID_LOX_PARAFFIN motor with CuCrZr_Inconel625_Bimetallic nozzle throat.
 4. Liquid LOX_METHANE toroidal aerospike engine running FULL_FLOW_STAGED_COMBUSTION
    with regenerative cooling channels and analytical AP214 `.step` export.
-5. Official v1.1.0 version metadata and Ubuntu 26.04 installer synchronization.
+5. Official v1.2.0 version metadata and Ubuntu 26.04 installer synchronization.
 """
 
 from __future__ import annotations
@@ -326,7 +326,7 @@ def test_lox_methane_ffsc_aerospike_regen_and_analytical_step(
 
 
 def test_v110_versions_and_ubuntu_installer_sync(tmp_path: Path) -> None:
-    """Verify official v1.1.0 version strings across all packages and desktop installer."""
+    """Verify official v1.2.0 version strings across all packages and desktop installer."""
     assert polecat_rt.__version__ == "1.1.0"
     assert polecat_sk.version() == "1.1.0"
     assert polecat_rt_core.version() == "1.1.0"
@@ -364,13 +364,13 @@ def test_v110_versions_and_ubuntu_installer_sync(tmp_path: Path) -> None:
         )
     )
     assert tauri_conf["version"] == "1.1.0"
-    assert "v1.1.0" in tauri_conf["app"]["windows"][0]["title"]
+    assert "v1.2.0" in tauri_conf["app"]["windows"][0]["title"]
 
     app_tsx = (REPO_ROOT / "polecatworks_app" / "src" / "App.tsx").read_text(encoding="utf-8")
-    assert "v1.1.0" in app_tsx
+    assert "v1.2.0" in app_tsx
 
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    assert "v1.1.0" in readme
+    assert "v1.2.0" in readme
 
     script = REPO_ROOT / "scripts" / "install_desktop.sh"
     env = os.environ.copy()

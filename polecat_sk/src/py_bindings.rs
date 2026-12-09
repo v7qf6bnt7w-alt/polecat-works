@@ -8,6 +8,10 @@ use pyo3::prelude::*;
 use crate::aerospace::{ConstantVelocityManifold, RibbedPressureShell};
 use crate::aerospace_fields::TpmsType;
 use crate::base_shapes::{BaseCylinder, BaseLens, BasePipe, BaseRing};
+use crate::fluid_routing::{
+    InletPortBoss, InjectorArchitecture, MonolithicEngineBody, MonolithicEngineConfig,
+    NozzleRoutingKind, PortStandard,
+};
 use crate::injector_crown::{MonolithicInjectorCrownConfig, build_monolithic_injector_crown};
 use crate::modulations::{LineModulation, SurfaceModulation};
 use crate::py_gk::{PyExtractedMesh, PyRefinementZone, PySdfDfmReport, PySdfNode, PySparseField};
@@ -819,5 +823,306 @@ impl PyRadialScrewRingField {
         PyRefinementZone {
             inner: self.inner.refinement_zone(target_cell_size_mm * 1.0e-3),
         }
+    }
+}
+
+/// Stage 41 plug-and-play SAE J1926 / flanged propellant inlet boss with >= 45 deg LPBF support.
+#[pyclass(name = "InletPortBoss", frozen)]
+#[derive(Clone)]
+pub struct PyInletPortBoss {
+    inner: InletPortBoss,
+}
+
+#[pymethods]
+impl PyInletPortBoss {
+    #[new]
+    #[pyo3(signature = (
+        label="OX_INLET",
+        standard="AN-8",
+        z_manifold_m=-0.10,
+        r_manifold_m=0.040,
+        azimuth_rad=0.0,
+        tilt_from_horizontal_deg=50.0,
+        standoff_m=0.024,
+    ))]
+    pub fn new(
+        label: &str,
+        standard: &str,
+        z_manifold_m: f32,
+        r_manifold_m: f32,
+        azimuth_rad: f32,
+        tilt_from_horizontal_deg: f32,
+        standoff_m: f32,
+    ) -> PyResult<Self> {
+        let std = PortStandard::parse(standard).map_err(pyo3::exceptions::PyValueError::new_err)?;
+        Ok(Self {
+            inner: InletPortBoss::new(
+                label,
+                std,
+                z_manifold_m,
+                r_manifold_m,
+                azimuth_rad,
+                tilt_from_horizontal_deg,
+                standoff_m,
+            ),
+        })
+    }
+
+    #[getter]
+    pub fn overhang_angle_deg(&self) -> f32 {
+        self.inner.overhang_angle_deg()
+    }
+
+    #[getter]
+    pub fn wrench_clearance_mm(&self) -> f32 {
+        self.inner.wrench_clearance_mm()
+    }
+
+    #[getter]
+    pub fn bore_diameter_mm(&self) -> f32 {
+        self.inner.standard.bore_diameter_m() * 1.0e3
+    }
+
+    pub fn fluid_bore_sdf(&self) -> PySdfNode {
+        PySdfNode {
+            inner: self.inner.fluid_bore_sdf(),
+        }
+    }
+
+    pub fn external_boss_sdf(&self) -> PySdfNode {
+        PySdfNode {
+            inner: self.inner.external_boss_sdf(),
+        }
+    }
+}
+
+/// Output bundle returned by ``MonolithicEngineBody.build()``.
+#[pyclass(name = "MonolithicEngineReport")]
+pub struct PyMonolithicEngineReport {
+    field_data: polecat_gk::sparse_grid::SparseFieldData,
+    wet_field_data: polecat_gk::sparse_grid::SparseFieldData,
+    mesh_data: polecat_gk::dual_contour::ExtractedMeshData,
+    wet_mesh_data: polecat_gk::dual_contour::ExtractedMeshData,
+    dfm_data: polecat_gk::dfm_field::SdfDfmReportData,
+    #[pyo3(get)]
+    pub solid_volume_cm3: f64,
+    #[pyo3(get)]
+    pub wet_fluid_volume_cm3: f64,
+    #[pyo3(get)]
+    pub min_orifice_diameter_mm: f32,
+    #[pyo3(get)]
+    pub ox_manifold_inlet_area_mm2: f64,
+    #[pyo3(get)]
+    pub ox_manifold_tail_area_mm2: f64,
+    #[pyo3(get)]
+    pub fuel_manifold_inlet_area_mm2: f64,
+    #[pyo3(get)]
+    pub port_summaries: Vec<(String, String, f32, f32)>,
+    #[pyo3(get)]
+    pub sensor_taps: Vec<(String, f32, f32)>,
+}
+
+#[pymethods]
+impl PyMonolithicEngineReport {
+    #[getter]
+    pub fn field(&self) -> PySparseField {
+        PySparseField {
+            inner: self.field_data.clone(),
+        }
+    }
+
+    #[getter]
+    pub fn wet_fluid_field(&self) -> PySparseField {
+        PySparseField {
+            inner: self.wet_field_data.clone(),
+        }
+    }
+
+    #[getter]
+    pub fn mesh(&self) -> PyExtractedMesh {
+        PyExtractedMesh {
+            inner: self.mesh_data.clone(),
+        }
+    }
+
+    #[getter]
+    pub fn wet_fluid_mesh(&self) -> PyExtractedMesh {
+        PyExtractedMesh {
+            inner: self.wet_mesh_data.clone(),
+        }
+    }
+
+    #[getter]
+    pub fn dfm(&self) -> PySdfDfmReport {
+        PySdfDfmReport {
+            inner: self.dfm_data.clone(),
+        }
+    }
+
+    pub fn export_glb(&self, py: Python<'_>, path: PathBuf) -> PyResult<usize> {
+        py.detach(|| {
+            let sev = compute_vertex_overhang_severity(
+                &self.mesh_data,
+                glam::Vec3::Z,
+                45.0,
+                1.0,
+            );
+            self.mesh_data.export_overhang_glb(&path, &sev)
+        })
+        .map_err(|e| pyo3::exceptions::PyIOError::new_err(e.to_string()))
+    }
+}
+
+/// Stage 41 Negative-Space Propellant & Coolant Router -> Single-Subtraction Monolithic Engine.
+#[pyclass(name = "MonolithicEngineBody", frozen)]
+#[derive(Clone)]
+pub struct PyMonolithicEngineBody {
+    cfg: MonolithicEngineConfig,
+}
+
+#[pymethods]
+impl PyMonolithicEngineBody {
+    #[new]
+    #[pyo3(signature = (
+        nozzle_kind="TOROIDAL_AEROSPIKE",
+        injector_arch="COAXIAL_SWIRL",
+        ox_port_standard="AN-8",
+        fuel_port_standard="AN-6",
+        chamber_z_m=None,
+        chamber_r_inner_m=None,
+        plug_z_m=None,
+        plug_r_outer_m=None,
+        t_liner_curve_m=None,
+        t_jacket_curve_m=None,
+        coolant_passes=2,
+        n_cowl_channels=36,
+        n_plug_channels=16,
+        channel_width_m=0.0020,
+        channel_height_m=0.0022,
+        helix_angle_deg=20.0,
+        ox_manifold_area_m2=9.5e-5,
+        fuel_manifold_area_m2=7.2e-5,
+        n_injector_elements=24,
+        ox_orifice_diameter_m=0.0014,
+        fuel_orifice_diameter_m=0.0011,
+        rib_count=12,
+        rib_height_m=0.0030,
+        n_gimbal_lugs=2,
+        blend_k_m=0.0014,
+        voxel_size_mm=1.20,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        nozzle_kind: &str,
+        injector_arch: &str,
+        ox_port_standard: &str,
+        fuel_port_standard: &str,
+        chamber_z_m: Option<Vec<f32>>,
+        chamber_r_inner_m: Option<Vec<f32>>,
+        plug_z_m: Option<Vec<f32>>,
+        plug_r_outer_m: Option<Vec<f32>>,
+        t_liner_curve_m: Option<Vec<f32>>,
+        t_jacket_curve_m: Option<Vec<f32>>,
+        coolant_passes: u8,
+        n_cowl_channels: usize,
+        n_plug_channels: usize,
+        channel_width_m: f32,
+        channel_height_m: f32,
+        helix_angle_deg: f32,
+        ox_manifold_area_m2: f32,
+        fuel_manifold_area_m2: f32,
+        n_injector_elements: usize,
+        ox_orifice_diameter_m: f32,
+        fuel_orifice_diameter_m: f32,
+        rib_count: usize,
+        rib_height_m: f32,
+        n_gimbal_lugs: usize,
+        blend_k_m: f32,
+        voxel_size_mm: f32,
+    ) -> PyResult<Self> {
+        let base = MonolithicEngineConfig::akl5_toroidal_aerospike();
+        let ch_z = chamber_z_m.unwrap_or(base.chamber_z_m);
+        let ch_r = chamber_r_inner_m.unwrap_or(base.chamber_r_inner_m);
+        let n_st = ch_z.len();
+        let cfg = MonolithicEngineConfig {
+            nozzle_kind: NozzleRoutingKind::parse(nozzle_kind)
+                .map_err(pyo3::exceptions::PyValueError::new_err)?,
+            injector_arch: InjectorArchitecture::parse(injector_arch)
+                .map_err(pyo3::exceptions::PyValueError::new_err)?,
+            ox_port_standard: PortStandard::parse(ox_port_standard)
+                .map_err(pyo3::exceptions::PyValueError::new_err)?,
+            fuel_port_standard: PortStandard::parse(fuel_port_standard)
+                .map_err(pyo3::exceptions::PyValueError::new_err)?,
+            chamber_z_m: ch_z,
+            chamber_r_inner_m: ch_r,
+            plug_z_m: plug_z_m.unwrap_or(base.plug_z_m),
+            plug_r_outer_m: plug_r_outer_m.unwrap_or(base.plug_r_outer_m),
+            t_liner_curve_m: t_liner_curve_m.unwrap_or_else(|| vec![0.0022; n_st]),
+            t_jacket_curve_m: t_jacket_curve_m.unwrap_or_else(|| vec![0.0038; n_st]),
+            coolant_passes,
+            n_cowl_channels,
+            n_plug_channels,
+            channel_width_m,
+            channel_height_m,
+            helix_angle_deg,
+            ox_manifold_area_m2,
+            fuel_manifold_area_m2,
+            n_injector_elements,
+            ox_orifice_diameter_m,
+            fuel_orifice_diameter_m,
+            rib_count,
+            rib_height_m,
+            n_gimbal_lugs,
+            blend_k_m,
+            voxel_size_mm,
+        };
+        MonolithicEngineBody::new(cfg.clone())
+            .map(|_| Self { cfg })
+            .map_err(pyo3::exceptions::PyValueError::new_err)
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (voxel_size_mm=1.20))]
+    pub fn akl5_toroidal_aerospike(voxel_size_mm: f32) -> Self {
+        let mut cfg = MonolithicEngineConfig::akl5_toroidal_aerospike();
+        cfg.voxel_size_mm = voxel_size_mm;
+        Self { cfg }
+    }
+
+    #[pyo3(signature = (glb_path=None))]
+    pub fn build(
+        &self,
+        py: Python<'_>,
+        glb_path: Option<PathBuf>,
+    ) -> PyResult<PyMonolithicEngineReport> {
+        let body = MonolithicEngineBody::new(self.cfg.clone())
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
+        let res = py
+            .detach(|| body.build(glb_path.as_deref()))
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
+        Ok(PyMonolithicEngineReport {
+            field_data: res.field,
+            wet_field_data: res.wet_fluid_field,
+            mesh_data: res.mesh,
+            wet_mesh_data: res.wet_fluid_mesh,
+            dfm_data: res.dfm,
+            solid_volume_cm3: res.solid_volume_cm3,
+            wet_fluid_volume_cm3: res.wet_fluid_volume_cm3,
+            min_orifice_diameter_mm: res.min_orifice_diameter_mm,
+            ox_manifold_inlet_area_mm2: res.ox_manifold_inlet_area_mm2,
+            ox_manifold_tail_area_mm2: res.ox_manifold_tail_area_mm2,
+            fuel_manifold_inlet_area_mm2: res.fuel_manifold_inlet_area_mm2,
+            port_summaries: res.port_summaries,
+            sensor_taps: res.sensor_taps,
+        })
+    }
+
+    #[pyo3(signature = (fine_cell_mm=0.08))]
+    pub fn refinement_zones(&self, fine_cell_mm: f32) -> Vec<PyRefinementZone> {
+        self.cfg
+            .refinement_zones(fine_cell_mm * 1.0e-3)
+            .into_iter()
+            .map(|inner| PyRefinementZone { inner })
+            .collect()
     }
 }

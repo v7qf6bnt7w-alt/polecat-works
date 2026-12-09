@@ -43,6 +43,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from polecat_rt._paths import find_repo_root
 from polecat_rt._version import __version__
 from polecat_rt.cad_bridge.aerospike_generator import AerospikeCADResult, generate_aerospike_cad
+from polecat_rt.cad_bridge.blueprint_generator import (
+    BlueprintTheme,
+    QualificationPackRequest,
+    build_complete_manufacturing_qualification_pack,
+)
 from polecat_rt.cad_bridge.dfm_validator import (
     validate_aerospike_dfm,
     validate_dfm,
@@ -139,22 +144,39 @@ from polecat_rt.solvers.ballistics_1d import (
     solve_ballistics_1d,
 )
 from polecat_rt.solvers.base_propulsion import solve_propulsion
+from polecat_rt.solvers.cht_optimizer import (
+    CHTOptimizationConstraints,
+    optimize_regen_channels_cht,
+)
+from polecat_rt.solvers.cycle_hardware import (
+    CycleHardwareRequest,
+    synthesize_cycle_hardware,
+)
 from polecat_rt.solvers.engine_cycles import solve_engine_cycle
 from polecat_rt.solvers.fasteners_threads import solve_closure_mechanics
+from polecat_rt.solvers.monolithic_synthesizer import (
+    AKL5_PRESET_SPEC,
+    MonolithicSynthesisRequest,
+    synthesize_monolithic_engine,
+)
 
 __all__ = [
     "DEFAULT_OUTPUTS_ROOT",
+    "CHTOptimizePayload",
     "CatalogMaterialItem",
     "CatalogPropellantItem",
     "CatalogPropellantPairItem",
     "CatalogResponse",
     "ChampionItemResponse",
+    "CycleHardwareSynthesizePayload",
     "DesignRunItemResponse",
     "DesignRunRequest",
     "DesignRunSubmittedResponse",
     "FluidsEvalRequest",
     "HealthResponse",
+    "MonolithicSynthesizePayload",
     "PicoGKVoxelKernelRequest",
+    "QualificationPackPayload",
     "RunProgressEvent",
     "app",
     "build_picogk_voxel_assembly",
@@ -294,6 +316,11 @@ class PicoGKVoxelKernelRequest(BaseModel):
     run_fem: bool = True
     export_vdb: bool = True
 
+    injector_architecture: str = "COAXIAL_SWIRL"
+    ox_port_standard: str = "AN-8"
+    fuel_port_standard: str = "AN-6"
+    coolant_passes: int = Field(default=2, ge=1, le=2)
+
     def to_kernel_request(self) -> KernelAssemblyRequest:
         return KernelAssemblyRequest(
             kernel_mode=self.kernel_mode,
@@ -312,6 +339,186 @@ class PicoGKVoxelKernelRequest(BaseModel):
             nozzle_architecture=self.nozzle_architecture,
             run_fem=self.run_fem,
             export_vdb=self.export_vdb,
+            injector_architecture=self.injector_architecture,
+            ox_port_standard=self.ox_port_standard,
+            fuel_port_standard=self.fuel_port_standard,
+            coolant_passes=self.coolant_passes,
+        )
+
+
+class MonolithicSynthesizePayload(BaseModel):
+    """Payload accepted by ``POST /api/monolithic/synthesize``."""
+
+    preset_name: str = "AKL-5 Style 5 kN CuCrZr Toroidal Aerospike"
+    propulsion_regime: PropulsionRegime = PropulsionRegime.LIQUID_REGEN
+    nozzle_architecture: NozzleArchitecture = NozzleArchitecture.TOROIDAL_AEROSPIKE
+    propellant_pair_id: PropellantPairId = PropellantPairId.LOX_ETHANOL_E100
+    of_ratio: float = Field(default=1.65, ge=0.8, le=6.0)
+    target_avg_thrust_N: float = Field(default=5000.0, gt=50.0, le=1.0e7)
+    design_chamber_pressure_Pa: float = Field(default=3.5e6, ge=2.0e5, le=3.0e7)
+    max_outer_diameter_m: float = Field(default=0.160, ge=0.030, le=2.0)
+    burn_time_s: float = Field(default=12.0, gt=0.2, le=600.0)
+    safety_factor: float = Field(default=1.5, ge=1.0, le=6.0)
+    l_star_m: float = Field(default=1.05, ge=0.4, le=3.0)
+    coolant_channel_count: int = Field(default=36, ge=12, le=120)
+    helical_twist_deg: float = Field(default=20.0, ge=0.0, le=45.0)
+    coolant_passes: int = Field(default=2, ge=1, le=2)
+    aerospike_truncation_fraction: float = Field(default=0.32, ge=0.15, le=0.80)
+    aerospike_expansion_ratio: float = Field(default=18.0, ge=4.0, le=80.0)
+    injector_architecture: str = "COAXIAL_SWIRL"
+    ox_port_standard: str = "AN-8"
+    fuel_port_standard: str = "AN-6"
+    casing_material_id: str = MaterialId.CUCRZR_INCONEL625_BIMETALLIC.value
+    liner_material: str = "CuCrZr_Inconel625_Bimetallic"
+    engine_cycle: EngineCycle = EngineCycle.PRESSURE_FED
+    geometry_kernel: GeometryKernelMode = GeometryKernelMode.POLECAT_NATIVE
+    voxel_size_mm: float = Field(default=1.45, ge=0.45, le=4.0)
+    run_fem: bool = True
+    export_vdb: bool = True
+    run_cht_optimization: bool = False
+    film_cooling_fraction: float = Field(default=0.0, ge=0.0, le=0.20)
+    base_bleed_mass_fraction: float = Field(default=0.02, ge=0.0, le=0.12)
+
+    def to_synthesis_request(self) -> MonolithicSynthesisRequest:
+        mat_raw = self.casing_material_id.strip()
+        if mat_raw.lower() in ("cucrzr", "grcop-42", "grcop42"):
+            mat_id = MaterialId.CUCRZR_INCONEL625_BIMETALLIC
+        else:
+            try:
+                mat_id = MaterialId(mat_raw)
+            except ValueError:
+                mat_id = MaterialId.CUCRZR_INCONEL625_BIMETALLIC
+        return MonolithicSynthesisRequest(
+            preset_name=self.preset_name,
+            propulsion_regime=self.propulsion_regime,
+            nozzle_architecture=self.nozzle_architecture,
+            propellant_pair_id=self.propellant_pair_id,
+            of_ratio=self.of_ratio,
+            target_avg_thrust_N=self.target_avg_thrust_N,
+            design_chamber_pressure_Pa=self.design_chamber_pressure_Pa,
+            max_outer_diameter_m=self.max_outer_diameter_m,
+            burn_time_s=self.burn_time_s,
+            safety_factor=self.safety_factor,
+            l_star_m=self.l_star_m,
+            coolant_channel_count=self.coolant_channel_count,
+            helical_twist_deg=self.helical_twist_deg,
+            coolant_passes=self.coolant_passes,
+            aerospike_truncation_fraction=self.aerospike_truncation_fraction,
+            aerospike_expansion_ratio=self.aerospike_expansion_ratio,
+            injector_architecture=self.injector_architecture,
+            ox_port_standard=self.ox_port_standard,
+            fuel_port_standard=self.fuel_port_standard,
+            casing_material_id=mat_id,
+            liner_material=self.liner_material,
+            engine_cycle=self.engine_cycle,
+            geometry_kernel=self.geometry_kernel,
+            voxel_size_mm=self.voxel_size_mm,
+            run_fem=self.run_fem,
+            export_vdb=self.export_vdb,
+            run_cht_optimization=self.run_cht_optimization,
+            film_cooling_fraction=self.film_cooling_fraction,
+            base_bleed_mass_fraction=self.base_bleed_mass_fraction,
+        )
+
+
+class CHTOptimizePayload(BaseModel):
+    """Payload accepted by ``POST /api/cht/optimize`` (Stage 42 coupled 3D CHT tuner)."""
+
+    x_m: list[float] | None = None
+    r_inner_m: list[float] | None = None
+    channel_count: int = Field(default=32, ge=6, le=120)
+    initial_w_ch_m: float = Field(default=1.8e-3, ge=4.0e-4, le=8.0e-3)
+    initial_h_ch_m: float = Field(default=2.2e-3, ge=4.0e-4, le=8.0e-3)
+    initial_t_liner_m: float = Field(default=1.6e-3, ge=4.0e-4, le=5.0e-3)
+    initial_helix_angle_deg: float = Field(default=14.0, ge=0.0, le=45.0)
+    liner_material: str = "CuCrZr"
+    chamber_pressure_Pa: float = Field(default=3.5e6, ge=2.0e5, le=3.0e7)
+    chamber_temp_K: float = Field(default=3100.0, ge=800.0, le=4200.0)
+    c_star_m_s: float = Field(default=1650.0, ge=600.0, le=2800.0)
+    gamma: float = Field(default=1.21, ge=1.08, le=1.67)
+    film_cooling_fraction: float = Field(default=0.0, ge=0.0, le=0.20)
+    mdot_coolant_kg_s: float = Field(default=1.0, gt=0.02, le=200.0)
+    coolant_inlet_temp_K: float = Field(default=293.15, ge=20.0, le=500.0)
+    coolant_inlet_pressure_Pa: float = Field(default=4.6e6, ge=3.0e5, le=4.0e7)
+    coolant_id: str = "Ethanol"
+    nozzle_architecture: str = "RAO_BELL"
+    aerospike_truncation_fraction: float = Field(default=0.32, ge=0.15, le=0.80)
+    base_bleed_mass_fraction: float = Field(default=0.02, ge=0.0, le=0.12)
+    max_wall_temp_K: float | None = None
+    max_chf_ratio: float = Field(default=0.70, ge=0.30, le=0.95)
+    max_pressure_drop_Pa: float = Field(default=1.25e6, ge=5.0e4, le=1.0e7)
+
+
+class CycleHardwareSynthesizePayload(BaseModel):
+    """Payload accepted by ``POST /api/cycle-hardware/synthesize`` (Stage 43)."""
+
+    engine_cycle: EngineCycle = EngineCycle.FULL_FLOW_STAGED_COMBUSTION
+    propellant_pair_id: PropellantPairId = PropellantPairId.LOX_METHANE
+    of_ratio: float = Field(default=3.50, ge=0.8, le=6.0)
+    target_avg_thrust_N: float = Field(default=25000.0, gt=200.0, le=1.0e7)
+    design_chamber_pressure_Pa: float = Field(default=1.2e7, ge=5.0e5, le=3.5e7)
+    chamber_outer_radius_m: float = Field(default=0.056, ge=0.020, le=0.60)
+    chamber_length_m: float = Field(default=0.22, ge=0.08, le=1.50)
+    backend_mode: GeometryKernelMode = GeometryKernelMode.POLECAT_PICOGK_FUSION
+    voxel_size_mm: float = Field(default=2.0, ge=0.60, le=5.0)
+    min_octree_cell_mm: float = Field(default=0.02, ge=0.02, le=1.0)
+    include_hx_lattice: bool = True
+    reconstruct_brep: bool = True
+    export_vdb: bool = True
+    export_step: bool = False
+
+
+class QualificationPackPayload(BaseModel):
+    """Payload accepted by ``POST /api/qualification-pack/export`` (Stage 44)."""
+
+    propulsion_regime: PropulsionRegime = PropulsionRegime.LIQUID_REGEN
+    nozzle_architecture: NozzleArchitecture = NozzleArchitecture.TOROIDAL_AEROSPIKE
+    propellant_pair_id: PropellantPairId = PropellantPairId.LOX_ETHANOL_E100
+    of_ratio: float = Field(default=1.65, ge=0.8, le=6.0)
+    target_avg_thrust_N: float = Field(default=5000.0, gt=50.0, le=1.0e7)
+    design_chamber_pressure_Pa: float = Field(default=3.5e6, ge=2.0e5, le=3.5e7)
+    max_outer_diameter_m: float = Field(default=0.160, ge=0.04, le=2.0)
+    burn_time_s: float = Field(default=12.0, gt=0.2, le=600.0)
+    safety_factor: float = Field(default=1.5, ge=1.0, le=6.0)
+    coolant_channel_count: int = Field(default=36, ge=12, le=120)
+    helical_twist_deg: float = Field(default=20.0, ge=0.0, le=45.0)
+    liner_material: str = "CuCrZr_Inconel625_Bimetallic"
+    casing_material_id: str = MaterialId.CUCRZR_INCONEL625_BIMETALLIC.value
+    engine_cycle: EngineCycle = EngineCycle.PRESSURE_FED
+    ox_port_standard: str = "AN-8"
+    fuel_port_standard: str = "AN-6"
+    voxel_size_mm: float = Field(default=1.8, ge=0.60, le=4.0)
+    part_number: str = "PCW-AKL5-4401"
+    revision: str = "REV-A"
+    primary_blueprint_theme: BlueprintTheme = "light"
+
+    def to_pack_request(self) -> QualificationPackRequest:
+        mat_raw = self.casing_material_id.strip()
+        try:
+            mat_id = MaterialId(mat_raw)
+        except ValueError:
+            mat_id = MaterialId.CUCRZR_INCONEL625_BIMETALLIC
+        return QualificationPackRequest(
+            propulsion_regime=self.propulsion_regime,
+            nozzle_architecture=self.nozzle_architecture,
+            propellant_pair_id=self.propellant_pair_id,
+            of_ratio=self.of_ratio,
+            target_avg_thrust_N=self.target_avg_thrust_N,
+            design_chamber_pressure_Pa=self.design_chamber_pressure_Pa,
+            max_outer_diameter_m=self.max_outer_diameter_m,
+            burn_time_s=self.burn_time_s,
+            safety_factor=self.safety_factor,
+            coolant_channel_count=self.coolant_channel_count,
+            helical_twist_deg=self.helical_twist_deg,
+            liner_material=self.liner_material,
+            casing_material_id=mat_id,
+            engine_cycle=self.engine_cycle,
+            ox_port_standard=self.ox_port_standard,
+            fuel_port_standard=self.fuel_port_standard,
+            voxel_size_mm=self.voxel_size_mm,
+            part_number=self.part_number,
+            revision=self.revision,
+            primary_blueprint_theme=self.primary_blueprint_theme,
         )
 
 
@@ -1890,7 +2097,11 @@ def create_app(
             materials=mats,
             casing_materials=casing_mats,
             manufacturing_profiles=[p.value for p in ManufacturingProfile],
-            geometry_kernels=[m.value for m in GeometryKernelMode],
+            geometry_kernels=[
+                GeometryKernelMode.POLECAT_NATIVE.value,
+                GeometryKernelMode.PICOGK_OPENVDB.value,
+                GeometryKernelMode.HYBRID_FUSION.value,
+            ],
             picogk_available=is_picogk_available(),
             active_calibration_version=_get_active_calibration_version(p_db, m_db),
         )
@@ -2453,6 +2664,240 @@ def create_app(
             ) from exc
         return res.to_api_dict()
 
+    @api.post("/api/cycle-hardware/synthesize")
+    async def synthesize_cycle_hardware_endpoint(
+        payload: CycleHardwareSynthesizePayload | None = None,
+    ) -> dict[str, Any]:
+        req = payload or CycleHardwareSynthesizePayload()
+        try:
+            res = synthesize_cycle_hardware(
+                CycleHardwareRequest(
+                    engine_cycle=req.engine_cycle,
+                    propellant_pair_id=req.propellant_pair_id,
+                    of_ratio=req.of_ratio,
+                    target_avg_thrust_N=req.target_avg_thrust_N,
+                    design_chamber_pressure_Pa=req.design_chamber_pressure_Pa,
+                    chamber_outer_radius_m=req.chamber_outer_radius_m,
+                    chamber_length_m=req.chamber_length_m,
+                    backend_mode=req.backend_mode,
+                    voxel_size_mm=req.voxel_size_mm,
+                    min_octree_cell_mm=req.min_octree_cell_mm,
+                    include_hx_lattice=req.include_hx_lattice,
+                    reconstruct_brep=req.reconstruct_brep,
+                    export_vdb=req.export_vdb,
+                    export_step=req.export_step,
+                ),
+                output_root=out_root,
+                db_path=_prop_path(),
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Stage 43 cycle hardware synthesis failed: {exc}",
+            ) from exc
+        return res.to_api_dict()
+
+    @api.post("/api/qualification-pack/export")
+    async def export_complete_qualification_pack_endpoint(
+        payload: QualificationPackPayload | None = None,
+    ) -> dict[str, Any]:
+        req_model = payload or QualificationPackPayload()
+        try:
+            res = build_complete_manufacturing_qualification_pack(
+                req_model.to_pack_request(),
+                output_root=out_root,
+                db_path=_prop_path(),
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Stage 44 complete qualification pack export failed: {exc}",
+            ) from exc
+        return res.to_api_dict()
+
+    @api.get("/api/monolithic/presets")
+    async def get_monolithic_presets() -> dict[str, Any]:
+        return {
+            "presets": [AKL5_PRESET_SPEC],
+            "injector_architectures": ["COAXIAL_SWIRL", "LIKE_DOUBLET", "PINTLE"],
+            "port_standards": ["AN-6", "AN-8", "AN-12", "BOLTED_FLANGE"],
+        }
+
+    @api.post("/api/monolithic/synthesize")
+    async def synthesize_monolithic_engine_endpoint(
+        payload: MonolithicSynthesizePayload | None = None,
+    ) -> dict[str, Any]:
+        req_model = payload or MonolithicSynthesizePayload()
+        try:
+            res = synthesize_monolithic_engine(
+                req_model.to_synthesis_request(),
+                output_root=out_root,
+                db_path=_prop_path(),
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Monolithic engine synthesis failed: {exc}",
+            ) from exc
+        return res.to_api_dict()
+
+    @api.post("/api/cycle-hardware/synthesize")
+    async def synthesize_cycle_hardware_endpoint(
+        payload: CycleHardwareSynthesizePayload | None = None,
+    ) -> dict[str, Any]:
+        req = payload or CycleHardwareSynthesizePayload()
+        try:
+            res = synthesize_cycle_hardware(
+                CycleHardwareRequest(
+                    engine_cycle=req.engine_cycle,
+                    propellant_pair_id=req.propellant_pair_id,
+                    of_ratio=req.of_ratio,
+                    target_avg_thrust_N=req.target_avg_thrust_N,
+                    design_chamber_pressure_Pa=req.design_chamber_pressure_Pa,
+                    chamber_outer_radius_m=req.chamber_outer_radius_m,
+                    chamber_length_m=req.chamber_length_m,
+                    backend_mode=req.backend_mode,
+                    voxel_size_mm=req.voxel_size_mm,
+                    min_octree_cell_mm=req.min_octree_cell_mm,
+                    include_hx_lattice=req.include_hx_lattice,
+                    reconstruct_brep=req.reconstruct_brep,
+                    export_vdb=req.export_vdb,
+                    export_step=req.export_step,
+                ),
+                output_root=out_root,
+                db_path=_prop_path(),
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Stage 43 cycle hardware synthesis failed: {exc}",
+            ) from exc
+        return res.to_api_dict()
+
+    @api.post("/api/qualification-pack/export")
+    async def export_complete_qualification_pack_endpoint(
+        payload: QualificationPackPayload | None = None,
+    ) -> dict[str, Any]:
+        req_model = payload or QualificationPackPayload()
+        try:
+            res = build_complete_manufacturing_qualification_pack(
+                req_model.to_pack_request(),
+                output_root=out_root,
+                db_path=_prop_path(),
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Stage 44 complete qualification pack export failed: {exc}",
+            ) from exc
+        return res.to_api_dict()
+
+    @api.post("/api/cht/optimize")
+    async def optimize_cht_channels_endpoint(
+        payload: CHTOptimizePayload | None = None,
+    ) -> dict[str, Any]:
+        req = payload or CHTOptimizePayload()
+        n = 15
+        if req.x_m is not None and req.r_inner_m is not None:
+            x_arr = req.x_m
+            r_arr = req.r_inner_m
+        else:
+            s_vals = np.linspace(0.0, 1.0, n)
+            x_arr = [float(-0.06 + 0.14 * s) for s in s_vals]
+            r_arr = [
+                float(
+                    0.014 + 0.016 * ((0.55 - s) / 0.55) ** 2
+                    if s < 0.55
+                    else 0.014 + 0.018 * ((s - 0.55) / 0.45) ** 1.4
+                )
+                for s in s_vals
+            ]
+        try:
+            res = optimize_regen_channels_cht(
+                x_m=x_arr,
+                r_inner_m=r_arr,
+                channel_count=req.channel_count,
+                initial_w_ch_m=req.initial_w_ch_m,
+                initial_h_ch_m=req.initial_h_ch_m,
+                initial_t_liner_m=req.initial_t_liner_m,
+                initial_helix_angle_deg=req.initial_helix_angle_deg,
+                liner_material=req.liner_material,
+                chamber_pressure_Pa=req.chamber_pressure_Pa,
+                chamber_temp_K=req.chamber_temp_K,
+                c_star_m_s=req.c_star_m_s,
+                gamma=req.gamma,
+                film_cooling_fraction=req.film_cooling_fraction,
+                mdot_coolant_kg_s=req.mdot_coolant_kg_s,
+                coolant_inlet_temp_K=req.coolant_inlet_temp_K,
+                coolant_inlet_pressure_Pa=req.coolant_inlet_pressure_Pa,
+                coolant_id=req.coolant_id,
+                nozzle_architecture=req.nozzle_architecture,
+                aerospike_truncation_fraction=req.aerospike_truncation_fraction,
+                base_bleed_mass_fraction=req.base_bleed_mass_fraction,
+                constraints=CHTOptimizationConstraints(
+                    max_wall_temp_K=req.max_wall_temp_K,
+                    max_chf_ratio=req.max_chf_ratio,
+                    max_pressure_drop_Pa=req.max_pressure_drop_Pa,
+                ),
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Stage 42 CHT channel optimization failed: {exc}",
+            ) from exc
+        return res.to_api_dict()
+
+    @api.post("/api/cycle-hardware/synthesize")
+    async def synthesize_cycle_hardware_endpoint(
+        payload: CycleHardwareSynthesizePayload | None = None,
+    ) -> dict[str, Any]:
+        req = payload or CycleHardwareSynthesizePayload()
+        try:
+            res = synthesize_cycle_hardware(
+                CycleHardwareRequest(
+                    engine_cycle=req.engine_cycle,
+                    propellant_pair_id=req.propellant_pair_id,
+                    of_ratio=req.of_ratio,
+                    target_avg_thrust_N=req.target_avg_thrust_N,
+                    design_chamber_pressure_Pa=req.design_chamber_pressure_Pa,
+                    chamber_outer_radius_m=req.chamber_outer_radius_m,
+                    chamber_length_m=req.chamber_length_m,
+                    backend_mode=req.backend_mode,
+                    voxel_size_mm=req.voxel_size_mm,
+                    min_octree_cell_mm=req.min_octree_cell_mm,
+                    include_hx_lattice=req.include_hx_lattice,
+                    reconstruct_brep=req.reconstruct_brep,
+                    export_vdb=req.export_vdb,
+                    export_step=req.export_step,
+                ),
+                output_root=out_root,
+                db_path=_prop_path(),
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Stage 43 cycle hardware synthesis failed: {exc}",
+            ) from exc
+        return res.to_api_dict()
+
+    @api.post("/api/qualification-pack/export")
+    async def export_complete_qualification_pack_endpoint(
+        payload: QualificationPackPayload | None = None,
+    ) -> dict[str, Any]:
+        req_model = payload or QualificationPackPayload()
+        try:
+            res = build_complete_manufacturing_qualification_pack(
+                req_model.to_pack_request(),
+                output_root=out_root,
+                db_path=_prop_path(),
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Stage 44 complete qualification pack export failed: {exc}",
+            ) from exc
+        return res.to_api_dict()
+
     @api.post("/api/shapekernel/monolithic-crown")
     async def generate_shapekernel_monolithic_crown(
         payload: dict[str, Any] | None = None,
@@ -2579,7 +3024,13 @@ def create_app(
             ".step": "application/step",
             ".dxf": "application/dxf",
             ".pdf": "application/pdf",
+            ".svg": "image/svg+xml",
             ".png": "image/png",
+            ".zip": "application/zip",
+            ".cli": "text/plain",
+            ".ngc": "text/plain",
+            ".h": "text/plain",
+            ".md": "text/markdown",
             ".su2": "text/plain",
             ".csv": "text/csv",
             ".vtk": "application/octet-stream",

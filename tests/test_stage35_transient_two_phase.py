@@ -121,7 +121,7 @@ def test_v101_release_metadata_installer_and_readme(tmp_path: Path) -> None:
 
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     for required_token in (
-        "v1.1.0",
+        "v1.2.0",
         "Ubuntu 26.04 LTS",
         "uv sync",
         "maturin develop",

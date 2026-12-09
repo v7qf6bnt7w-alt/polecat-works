@@ -24,7 +24,13 @@ export type ClosureType =
   | "SNAP_RING";
 export type NozzleArchitecture = "CONICAL" | "RAO_BELL" | "TOROIDAL_AEROSPIKE";
 export type GeometryKernelMode = "POLECAT_NATIVE" | "PICOGK_OPENVDB" | "HYBRID_FUSION";
-export type PicoGKPreset = "regen_jacket_lattice" | "hollow_nozzle" | "aerospike_plug";
+export type PicoGKPreset =
+  | "regen_jacket_lattice"
+  | "hollow_nozzle"
+  | "aerospike_plug"
+  | "monolithic_engine";
+export type MonolithicInjectorArch = "COAXIAL_SWIRL" | "LIKE_DOUBLET" | "PINTLE";
+export type PortStandardType = "AN-6" | "AN-8" | "AN-12" | "BOLTED_FLANGE";
 
 export interface CatalogPropellantPairItem {
   pair_id: string;
@@ -631,6 +637,57 @@ export interface PicoGKKernelFemPayload {
   elapsed_ms: number;
 }
 
+export interface MonolithicSynthesisPayload {
+  synthesis_id: string;
+  preset_name: string;
+  propulsion_regime: PropulsionRegime;
+  nozzle_architecture: NozzleArchitecture;
+  propellant_pair_id: string;
+  chamber_pressure_Pa: number;
+  avg_thrust_N: number;
+  specific_impulse_s: number;
+  mdot_total_kg_s: number;
+  of_ratio: number;
+  injector: {
+    delta_p_inj_Pa: number;
+    stiffness_ratio: number;
+    orifice_d_ox_mm: number;
+    orifice_d_fuel_mm: number;
+  };
+  regen_cooling: {
+    peak_hot_wall_temp_K: number;
+    coolant_outlet_temp_K: number;
+    coolant_pressure_drop_Pa: number;
+    thermal_margin_ok: boolean;
+  };
+  aerospike: {
+    sl_thrust_gain_pct: number;
+    truncation_fraction: number | null;
+    expansion_ratio: number | null;
+  } | null;
+  curves: {
+    t_s: number[];
+    Pc_bar: number[];
+    F_thrust_N: number[];
+  };
+  engine_cycle: EngineCyclePayload | null;
+  kernel: PicoGKVoxelKernelPayload;
+}
+
+export interface QualificationPackPayload {
+  pack_id: string;
+  zip_url: string;
+  blueprint_pdf_light_url: string;
+  blueprint_pdf_dark_url: string;
+  blueprint_dxf_url: string;
+  blueprint_svg_urls: string[];
+  cht_plot_url: string;
+  redline_h_url: string;
+  fmea_status: string;
+  cg_z_from_injector_mm: number;
+  archive_entries: string[];
+}
+
 export interface PicoGKVoxelKernelPayload {
   artifact_id: string;
   pico_id: string;
@@ -648,4 +705,55 @@ export interface PicoGKVoxelKernelPayload {
   dfm: PicoGKKernelDfmPayload;
   fem: PicoGKKernelFemPayload | null;
   elapsed_ms: number;
+}
+
+export interface MonolithicSynthesisPayload {
+  synthesis_id: string;
+  preset_name: string;
+  propulsion_regime: PropulsionRegime;
+  nozzle_architecture: NozzleArchitecture;
+  propellant_pair_id: string;
+  chamber_pressure_Pa: number;
+  avg_thrust_N: number;
+  specific_impulse_s: number;
+  mdot_total_kg_s: number;
+  of_ratio: number;
+  injector: {
+    delta_p_inj_Pa: number;
+    stiffness_ratio: number;
+    orifice_d_ox_mm: number;
+    orifice_d_fuel_mm: number;
+  };
+  regen_cooling: {
+    peak_hot_wall_temp_K: number;
+    coolant_outlet_temp_K: number;
+    coolant_pressure_drop_Pa: number;
+    thermal_margin_ok: boolean;
+  };
+  aerospike: {
+    sl_thrust_gain_pct: number;
+    truncation_fraction: number | null;
+    expansion_ratio: number | null;
+  } | null;
+  curves: {
+    t_s: number[];
+    Pc_bar: number[];
+    F_thrust_N: number[];
+  };
+  engine_cycle: EngineCyclePayload | null;
+  kernel: PicoGKVoxelKernelPayload;
+}
+
+export interface QualificationPackPayload {
+  pack_id: string;
+  zip_url: string;
+  blueprint_pdf_light_url: string;
+  blueprint_pdf_dark_url: string;
+  blueprint_dxf_url: string;
+  blueprint_svg_urls: string[];
+  cht_plot_url: string;
+  redline_h_url: string;
+  fmea_status: string;
+  cg_z_from_injector_mm: number;
+  archive_entries: string[];
 }

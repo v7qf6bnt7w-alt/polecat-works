@@ -1,48 +1,10 @@
-# Polecat Works v1.1.0
+# Polecat Works v1.2.0
 
 A deterministic, self-learning **Computational Engineering Model (CEM)** for solid,
 liquid regenerative-cooled, hybrid, and aerospike rocket propulsion organized into a
 clean 4-pillar architecture: pure-Rust geometry (`polecat_gk/`), LEAP 71-inspired
 functional ShapeKernel (`polecat_sk/`), dual Rust/Python runtime (`polecat_rt/`),
 and native Tauri v2 + React + Three.js workstation (`polecatworks_app/`).
-
-## What's New in v1.1.0 (Stages 37–40)
-
-* **Stage 40 — Analytical Surface Fitting & Native AP214 `.step` B-Rep Reconstruction:**
-  Parallel curvature clustering and RANSAC primitive recognition (`polecat_gk::brep_reconstructor`)
-  fits exact `Plane`, `Cylinder`, `Cone`, `Sphere`, `Torus`, and `SurfaceOfRevolution`
-  faces (reserving B-spline patches solely for freeform regions) and reconstructs
-  watertight AP214 `.step` assemblies (`reconstruct_step_from_sdf`) compatible with
-  FreeCAD, SolidWorks, Fusion 360, and Onshape.
-* **Stage 39 — Adaptive Multiresolution Octree & Quintic $G^2$ Blending:** Parallel
-  `AdaptiveSdfTree` spans `0.02 mm`–`2.5 mm` leaf sizes via curvature thresholds and
-  `RefinementZone` bounds with crack-free Dual Contouring and quintic `smin_g2` fillets (`Kt < 1.10`).
-* **Stage 38 — Propellant Catalog, Alloys, Threaded Closures & Engine Cycles:** 8 solid
-  nitrate/perchlorate propellants (`KNPSB`, `KNSU`, `KNDX`, etc.), `LOX_KEROSENE` /
-  `LOX_METHANE` / `HYBRID_LOX_*` tables, `77 K – 1400 K` steels/composites with
-  orthotropic hoop FEM, `THREADED_CLOSURE` / `RADIAL_SCREW_RING` / `BOLTED_FLANGE`
-  solvers, and `OPEN_CYCLE_GG` / `ORSC` / `FRSC` / `FULL_FLOW_STAGED_COMBUSTION` cycles.
-
-* **4-Pillar Engineering Architecture:** Clean separation between `polecat_gk/`
-  (pure-Rust `rlib` geometry kernel with zero Python dependencies), `polecat_sk/`
-  (Rust + PyO3 functional ShapeKernel), `polecat_rt/` (`polecat_rt_core` Rust compute
-  + `polecat_rt` Python runtime), and `polecatworks_app/` (Obsidian `#000000` Tauri v2
-  workstation using `logo_desktop.png`).
-* **Polecat Shape Kernel (`polecat_sk`):** Functional 1D `LineModulation` and 2D
-  `SurfaceModulation` curves (splines, harmonic ripples, physics-field `q_wall`/`sigma_vm`
-  lookups) driving `BaseCylinder`, `BasePipe`, `BaseRing`, and `BaseLens` atoms, plus
-  `ConstantVelocityManifold` (`A(phi) = A_inlet * (1 - phi/(2*pi))`),
-  `RibbedPressureShell` (G2 `smin` + `>= 45 deg` LPBF overhang), and
-  `MonolithicInjectorCrown` generating single-solid cooling/TPMS/orifice crowns.
-* **Stage 36 As-Built 3D Metrology & Pre-Fire Re-Qualification:** Parallel
-  Horn-quaternion ICP scan alignment (`.stl` / `.ply` / `.xyz` + CMM inspection) onto
-  nominal `SparseField`, wall-thickness & O-ring gland compliance heatmaps (`.glb`),
-  and deterministic `GO_FOR_HOT_FIRE` / `NO_GO_REJECT` pre-fire qualification.
-* **Obsidian Three.js Viewport & Controls (`polecatworks_app`):** Pure `#000000`
-  workstation with Propulsion Regime (`SOLID` | `HYBRID` | `LIQUID_REGEN`), Nozzle
-  Architecture (`DE_LAVAL_CONICAL` | `RAO_BELL` | `TOROIDAL_AEROSPIKE`), Monolithic
-  ShapeKernel Generator preset, camera preservation (`Reset View (R)`), depth-sorted
-  X-ray casing transparency, and longitudinal thrust-axis cross-section clipping.
 
 ## Repository Layout
 
@@ -63,9 +25,9 @@ polecat-works/
 └── tests/                         # Stages 1–37 & regression pytest suites
 ```
 
-## Download & Install Polecat Works v1.1.0 on Linux Ubuntu 26.04 LTS
+## Download & Install Polecat Works v1.2.0 on Linux Ubuntu 26.04 LTS
 
-Follow these steps to download, build, and install **Polecat Works (`v1.1.0`)** on **Ubuntu 26.04 LTS** (Wayland or X11).
+Follow these steps to download, build, and install **Polecat Works (`v1.2.0`)** on **Ubuntu 26.04 LTS** (Wayland or X11).
 
 ### 1. Install System Dependencies (APT, CalculiX, Gmsh, Compilers & Tauri GTK/WebKit)
 ```bash
@@ -88,13 +50,13 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 ```
 
-### 3. Download / Clone Polecat Works `v1.1.0`
+### 3. Download / Clone Polecat Works `v1.2.0`
 ```bash
 git clone https://github.com/v7qf6bnt7w-alt/polecat-works.git polecat-works
 cd polecat-works
-git checkout v1.1.0
+git checkout v1.2.0
 ```
-*(Alternatively, download and extract the `polecat-works-v1.1.0.tar.gz` release archive and `cd` into `polecat-works/`.)*
+*(Alternatively, download and extract the `polecat-works-v1.2.0.tar.gz` release archive and `cd` into `polecat-works/`.)*
 
 ### 4. Build Both Rust Extensions (`polecat_sk` + `polecat_rt_core`) & Seed Databases
 ```bash

@@ -79,6 +79,13 @@ pub struct OrthotropicElasticity {
     pub g_tz_pa: f64,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct AnisotropicConductivity {
+    pub k_r_w_mk: f64,
+    pub k_theta_w_mk: f64,
+    pub k_z_w_mk: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct VoxelFemConfig {
     /// Young's modulus [Pa].
@@ -145,6 +152,12 @@ pub struct VoxelFemConfig {
     pub fix_mode: FixConstraintMode,
     /// Optional cylindrical orthotropic elasticity `(E_r, E_theta, E_z, nu_rt, nu_rz, nu_tz, G_rt, G_rz, G_tz)`.
     pub orthotropic: Option<OrthotropicElasticity>,
+    /// Optional cylindrical anisotropic thermal conductivity `(k_r, k_theta, k_z)` [W/(m·K)].
+    pub anisotropic_conductivity: Option<AnisotropicConductivity>,
+    /// Optional axial table `[(z_mm, htc_w_m2k)]` for spatially varying coolant convection.
+    pub coolant_htc_z_w_m2k: Vec<(f32, f32)>,
+    /// Optional axial table `[(z_mm, T_cool_k)]` for spatially varying coolant bulk temperature.
+    pub coolant_temp_z_k: Vec<(f32, f32)>,
     /// Relative PCG tolerance.
     pub pcg_tol: f64,
     /// Maximum PCG iterations.
@@ -284,6 +297,7 @@ struct CellData {
     size_m: f64,
     vol_fraction: f64,
     solid_vol_m3: f64,
+    #[allow(dead_code)]
     is_full: bool,
     k_th_cut_idx: usize,
     k_el_cut_idx: usize,
@@ -653,6 +667,72 @@ fn add_orthotropic_btdb(
     }
 }
 
+#[inline]
+fn cylindrical_conductivity_tensor(
+    aniso: &AnisotropicConductivity,
+    pos_m: Vec3,
+) -> [[f64; 3]; 3] {
+    let r_xy = f64::from(pos_m.x).hypot(f64::from(pos_m.y));
+    let (c, s) = if r_xy > 1.0e-9 {
+        (f64::from(pos_m.x) / r_xy, f64::from(pos_m.y) / r_xy)
+    } else {
+        (1.0, 0.0)
+    };
+    let kr = aniso.k_r_w_mk;
+    let kt = aniso.k_theta_w_mk;
+    let kz = aniso.k_z_w_mk;
+    [
+        [kr * c * c + kt * s * s, (kr - kt) * c * s, 0.0],
+        [(kr - kt) * c * s, kr * s * s + kt * c * c, 0.0],
+        [0.0, 0.0, kz],
+    ]
+}
+
+#[inline]
+fn add_anisotropic_th(
+    k_th: &mut [f64; 64],
+    a: usize,
+    b: usize,
+    da: [f64; 3],
+    db: [f64; 3],
+    k_mat: &[[f64; 3]; 3],
+    wt: f64,
+) {
+    let kb0 = k_mat[0][0] * db[0] + k_mat[0][1] * db[1] + k_mat[0][2] * db[2];
+    let kb1 = k_mat[1][0] * db[0] + k_mat[1][1] * db[1] + k_mat[1][2] * db[2];
+    let kb2 = k_mat[2][0] * db[0] + k_mat[2][1] * db[1] + k_mat[2][2] * db[2];
+    let val = wt * (da[0] * kb0 + da[1] * kb1 + da[2] * kb2);
+    k_th[a * 8 + b] += val;
+    if a != b {
+        k_th[b * 8 + a] += val;
+    }
+}
+
+fn compute_cell_th_anisotropic(h_cell: f64, k_mat: &[[f64; 3]; 3]) -> [f64; 64] {
+    let mut k_th = [0.0_f64; 64];
+    let inv_j = 2.0 / h_cell;
+    let det_j = (0.5 * h_cell).powi(3);
+    for &xi in &GAUSS_1D_2PT {
+        for &eta in &GAUSS_1D_2PT {
+            for &zeta in &GAUSS_1D_2PT {
+                let (_, dn_ref) = hex_shape(xi, eta, zeta);
+                let mut dn = [[0.0_f64; 3]; 8];
+                for i in 0..8 {
+                    dn[i][0] = dn_ref[i][0] * inv_j;
+                    dn[i][1] = dn_ref[i][1] * inv_j;
+                    dn[i][2] = dn_ref[i][2] * inv_j;
+                }
+                for a in 0..8 {
+                    for b in a..8 {
+                        add_anisotropic_th(&mut k_th, a, b, dn[a], dn[b], k_mat, det_j);
+                    }
+                }
+            }
+        }
+    }
+    k_th
+}
+
 fn compute_cell_el_orthotropic(h_cell: f64, d_mat: &[[f64; 6]; 6]) -> Vec<f64> {
     let mut k_el = vec![0.0_f64; 576];
     let inv_j = 2.0 / h_cell;
@@ -686,6 +766,7 @@ fn integrate_cut_cell_matrices(
     h_cell: f64,
     sub_div: usize,
     k_cond: f64,
+    aniso_k: Option<&[[f64; 3]; 3]>,
     youngs: f64,
     nu: f64,
     ortho_d: Option<&[[f64; 6]; 6]>,
@@ -746,11 +827,15 @@ fn integrate_cut_cell_matrices(
 
                 for a in 0..8 {
                     for b in a..8 {
-                        let gdot = dn[a][0] * dn[b][0] + dn[a][1] * dn[b][1] + dn[a][2] * dn[b][2];
-                        let val_th = k_cond * wt * gdot;
-                        k_th[a * 8 + b] += val_th;
-                        if a != b {
-                            k_th[b * 8 + a] += val_th;
+                        if let Some(k_mat) = aniso_k {
+                            add_anisotropic_th(&mut k_th, a, b, dn[a], dn[b], k_mat, wt);
+                        } else {
+                            let gdot = dn[a][0] * dn[b][0] + dn[a][1] * dn[b][1] + dn[a][2] * dn[b][2];
+                            let val_th = k_cond * wt * gdot;
+                            k_th[a * 8 + b] += val_th;
+                            if a != b {
+                                k_th[b * 8 + a] += val_th;
+                            }
                         }
                         if let Some(d_mat) = ortho_d {
                             add_orthotropic_btdb(&mut k_el, a, b, dn[a], dn[b], d_mat, wt);
@@ -946,10 +1031,14 @@ fn classify_boundary_surface(
         && r_mm > rh + 0.35
         && r_mm < ro - 0.35
     {
+        let cool_h = sample_piecewise_table(&cfg.coolant_htc_z_w_m2k, z_mm)
+            .unwrap_or(cfg.coolant_htc_w_m2k);
+        let cool_t =
+            sample_piecewise_table(&cfg.coolant_temp_z_k, z_mm).unwrap_or(cfg.coolant_temp_k);
         return (
             SurfaceZone::Coolant,
-            cfg.coolant_htc_w_m2k,
-            cfg.coolant_temp_k,
+            cool_h,
+            cool_t,
             cfg.coolant_pressure_pa,
         );
     }
@@ -1351,6 +1440,7 @@ pub fn solve_voxel_fem(field: &SparseFieldData, cfg: &VoxelFemConfig) -> VoxelFe
         Discard,
         Full {
             raw: RawCell,
+            aniso_k_th: Option<Box<[f64; 64]>>,
             ortho_k_el: Option<Vec<f64>>,
         },
         Cut {
@@ -1372,6 +1462,10 @@ pub fn solve_voxel_fem(field: &SparseFieldData, cfg: &VoxelFemConfig) -> VoxelFe
                 .orthotropic
                 .as_ref()
                 .map(|ord| cylindrical_orthotropic_d_matrix(ord, center_m));
+            let aniso_k = cfg
+                .anisotropic_conductivity
+                .as_ref()
+                .map(|aniso| cylindrical_conductivity_tensor(aniso, center_m));
             let mut corner_phi = [0.0_f64; 8];
             let mut phi_min = f64::INFINITY;
             let mut phi_max = f64::NEG_INFINITY;
@@ -1395,10 +1489,17 @@ pub fn solve_voxel_fem(field: &SparseFieldData, cfg: &VoxelFemConfig) -> VoxelFe
             let eps = (0.35 * f64::from(field.voxel_size_m)).min(0.45 * sub_h);
 
             if phi_max < -eps - 0.1 * hl {
+                let aniso_k_th = aniso_k
+                    .as_ref()
+                    .map(|k_mat| Box::new(compute_cell_th_anisotropic(hl, k_mat)));
                 let ortho_k_el = ortho_d
                     .as_ref()
                     .map(|d_mat| compute_cell_el_orthotropic(hl, d_mat));
-                EvalCell::Full { raw, ortho_k_el }
+                EvalCell::Full {
+                    raw,
+                    aniso_k_th,
+                    ortho_k_el,
+                }
             } else if phi_min > eps + 0.1 * hl {
                 EvalCell::Discard
             } else {
@@ -1408,6 +1509,7 @@ pub fn solve_voxel_fem(field: &SparseFieldData, cfg: &VoxelFemConfig) -> VoxelFe
                     hl,
                     sub_div,
                     cfg.thermal_conductivity_w_mk,
+                    aniso_k.as_ref(),
                     cfg.youngs_modulus_pa,
                     cfg.poisson_ratio,
                     ortho_d.as_ref(),
@@ -1458,7 +1560,11 @@ pub fn solve_voxel_fem(field: &SparseFieldData, cfg: &VoxelFemConfig) -> VoxelFe
     for ev in evaluated {
         match ev {
             EvalCell::Discard => {}
-            EvalCell::Full { raw, ortho_k_el } => {
+            EvalCell::Full {
+                raw,
+                aniso_k_th,
+                ortho_k_el,
+            } => {
                 let s = step_at_lvl(raw.level);
                 let mut nodes = [0_usize; 8];
                 for (ci, hc) in HEX_CORNERS.iter().enumerate() {
@@ -1471,6 +1577,13 @@ pub fn solve_voxel_fem(field: &SparseFieldData, cfg: &VoxelFemConfig) -> VoxelFe
                 let hl = size_at_lvl(raw.level);
                 let vol = hl * hl * hl;
                 let center_m = cell_origin_m(raw.ix, raw.iy, raw.iz) + Vec3::splat((0.5 * hl) as f32);
+                let kt_idx = if let Some(kt) = aniso_k_th {
+                    let idx = cut_k_th.len();
+                    cut_k_th.push(*kt);
+                    idx
+                } else {
+                    usize::MAX
+                };
                 let ke_idx = if let Some(ke) = ortho_k_el {
                     let idx = cut_k_el.len();
                     cut_k_el.push(ke);
@@ -1489,7 +1602,7 @@ pub fn solve_voxel_fem(field: &SparseFieldData, cfg: &VoxelFemConfig) -> VoxelFe
                     vol_fraction: 1.0,
                     solid_vol_m3: vol,
                     is_full: true,
-                    k_th_cut_idx: usize::MAX,
+                    k_th_cut_idx: kt_idx,
                     k_el_cut_idx: ke_idx,
                 });
             }
@@ -1754,10 +1867,10 @@ pub fn solve_voxel_fem(field: &SparseFieldData, cfg: &VoxelFemConfig) -> VoxelFe
             // Precompute reduced stiffness diagonal `diag(P^T K_th P)` and assemble reduced `P^T f`
             let mut k_diag = vec![0.0_f64; n_nodes];
             for c in &cells {
-                let kt = if c.is_full {
-                    &level_k_th[c.level]
-                } else {
+                let kt = if c.k_th_cut_idx != usize::MAX {
                     &cut_k_th[c.k_th_cut_idx]
+                } else {
+                    &level_k_th[c.level]
                 };
                 for a in 0..8 {
                     k_diag[c.nodes[a]] += kt[a * 8 + a];
@@ -1798,10 +1911,10 @@ pub fn solve_voxel_fem(field: &SparseFieldData, cfg: &VoxelFemConfig) -> VoxelFe
                     .par_iter()
                     .zip(local_forces.par_iter_mut())
                     .for_each(|(c, fe)| {
-                        let kt = if c.is_full {
-                            &level_k_th[c.level]
-                        } else {
+                        let kt = if c.k_th_cut_idx != usize::MAX {
                             &cut_k_th[c.k_th_cut_idx]
+                        } else {
+                            &level_k_th[c.level]
                         };
                         let mut ue = [0.0_f64; 8];
                         for a in 0..8 {
@@ -2808,6 +2921,9 @@ mod tests {
             pressure_z_pa: Vec::new(),
             fix_mode: FixConstraintMode::ClampedZMin,
             orthotropic: None,
+            anisotropic_conductivity: None,
+            coolant_htc_z_w_m2k: Vec::new(),
+            coolant_temp_z_k: Vec::new(),
             pcg_tol: 1.0e-7,
             max_pcg_iters: 2000,
         };
@@ -2833,6 +2949,83 @@ mod tests {
             "ortho={} iso={}",
             sol_ortho.max_radial_deflection_m,
             sol_iso.max_radial_deflection_m
+        );
+    }
+
+    #[test]
+    fn anisotropic_conductivity_alters_steady_wall_temperature() {
+        let pipe = Subtract {
+            a: Arc::new(Cylinder {
+                radius: 0.018,
+                half_height: 0.020,
+            }),
+            b: Arc::new(Cylinder {
+                radius: 0.011,
+                half_height: 0.024,
+            }),
+        };
+        let field = SparseFieldData::from_sdf_fn(
+            |p| pipe.distance(p),
+            Vec3::new(-0.022, -0.022, -0.024),
+            Vec3::new(0.022, 0.022, 0.024),
+            2.0,
+            1.0,
+        );
+        let iso_cfg = VoxelFemConfig {
+            youngs_modulus_pa: 1.2e11,
+            poisson_ratio: 0.34,
+            thermal_conductivity_w_mk: 315.0,
+            specific_heat_j_kgk: 385.0,
+            density_kg_m3: 8900.0,
+            thermal_expansion_per_k: 1.7e-5,
+            reference_temp_k: 293.15,
+            initial_temp_k: 350.0,
+            solve_thermal: true,
+            couple_thermal_strain: false,
+            transient_duration_s: 0.0,
+            transient_steps: 0,
+            base_cell_size_mm: Some(4.0),
+            octree_levels: 0,
+            sub_voxel_div: 2,
+            hot_wall_htc_w_m2k: 15000.0,
+            hot_wall_temp_k: 2600.0,
+            coolant_htc_w_m2k: 25000.0,
+            coolant_temp_k: 320.0,
+            coolant_pressure_pa: 0.0,
+            ambient_htc_w_m2k: 4500.0,
+            ambient_temp_k: 310.0,
+            chamber_pressure_pa: 3.5e6,
+            insulate_axial_ends: true,
+            apply_pressure_to_axial_caps: false,
+            hot_wall_r_max_zr_mm: Vec::new(),
+            outer_wall_r_min_zr_mm: Vec::new(),
+            hot_htc_z_w_m2k: Vec::new(),
+            hot_temp_z_k: Vec::new(),
+            pressure_z_pa: Vec::new(),
+            fix_mode: FixConstraintMode::ClampedZMin,
+            orthotropic: None,
+            anisotropic_conductivity: None,
+            coolant_htc_z_w_m2k: Vec::new(),
+            coolant_temp_z_k: Vec::new(),
+            pcg_tol: 1.0e-7,
+            max_pcg_iters: 2000,
+        };
+        let mut low_radial_k = iso_cfg.clone();
+        low_radial_k.anisotropic_conductivity = Some(AnisotropicConductivity {
+            k_r_w_mk: 45.0,
+            k_theta_w_mk: 315.0,
+            k_z_w_mk: 315.0,
+        });
+
+        let sol_iso = solve_voxel_fem(&field, &iso_cfg);
+        let sol_low = solve_voxel_fem(&field, &low_radial_k);
+        assert!(sol_iso.thermal_converged);
+        assert!(sol_low.thermal_converged);
+        assert!(
+            sol_low.max_temp_k > sol_iso.max_temp_k + 15.0,
+            "low_k_r maxT={} iso maxT={}",
+            sol_low.max_temp_k,
+            sol_iso.max_temp_k
         );
     }
 }

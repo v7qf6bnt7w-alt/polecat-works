@@ -3,7 +3,9 @@
 pub mod aerospace;
 pub mod aerospace_fields;
 pub mod base_shapes;
+pub mod fluid_routing;
 pub mod injector_crown;
+pub mod kernel_fusion;
 pub mod modulations;
 mod py_bindings;
 mod py_cam;
@@ -58,5 +60,17 @@ fn polecat_sk(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<py_bindings::PyMonolithicCrownReport>()?;
     m.add_class::<py_bindings::PyHelicalThreadField>()?;
     m.add_class::<py_bindings::PyRadialScrewRingField>()?;
+
+    // Stage 41 Negative-Space Propellant/Coolant Router & Monolithic Engine Synthesizer
+    m.add_class::<py_bindings::PyInletPortBoss>()?;
+    m.add_class::<py_bindings::PyMonolithicEngineBody>()?;
+    m.add_class::<py_bindings::PyMonolithicEngineReport>()?;
+
+    // Stage 43 Polecat + PicoGK Kernel Fusion & Bishop-Frame Sweeps
+    m.add_class::<kernel_fusion::PyVariableSweepField>()?;
+    m.add_class::<kernel_fusion::PyQuasiCrystalLatticeField>()?;
+    m.add_class::<kernel_fusion::PyZeroCopyMeshBuffer>()?;
+    m.add_class::<kernel_fusion::PyFusionExecutionReport>()?;
+    m.add_class::<kernel_fusion::PyKernelFusionEngine>()?;
     Ok(())
 }

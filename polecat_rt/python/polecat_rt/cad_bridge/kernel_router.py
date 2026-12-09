@@ -1,7 +1,7 @@
 """Unified Multi-Kernel Geometry Router (Stage 40+ Homogenization).
 
 Consolidates geometry generation across all three kernel modes in the 4-pillar
-v1.1.0 architecture (``polecat_gk``, ``polecat_sk``, ``polecat_rt``, ``polecatworks_app``):
+v1.2.0 architecture (``polecat_gk``, ``polecat_sk``, ``polecat_rt``, ``polecatworks_app``):
 
 * ``POLECAT_NATIVE``: Pure-Rust ``polecat_gk`` SparseField + ``polecat_sk`` modulations.
 * ``PICOGK_OPENVDB``: Native OpenVDB C-ABI (``picogk.26.so``) voxel/lattice/VDB pipeline.
@@ -61,6 +61,7 @@ __all__ = [
     "KernelFemSummary",
     "PicoGKPreset",
     "build_picogk_voxel_assembly",
+    "execute_dual_kernel_fusion",
     "is_picogk_available",
     "route_geometry_kernel",
 ]
@@ -77,6 +78,7 @@ class GeometryKernelMode(StrEnum):
     POLECAT_NATIVE = "POLECAT_NATIVE"
     PICOGK_OPENVDB = "PICOGK_OPENVDB"
     HYBRID_FUSION = "HYBRID_FUSION"
+    POLECAT_PICOGK_FUSION = "POLECAT_PICOGK_FUSION"
 
 
 class PicoGKPreset(StrEnum):
@@ -85,6 +87,8 @@ class PicoGKPreset(StrEnum):
     REGEN_JACKET_LATTICE = "regen_jacket_lattice"
     HOLLOW_NOZZLE = "hollow_nozzle"
     AEROSPIKE_PLUG = "aerospike_plug"
+    MONOLITHIC_ENGINE = "monolithic_engine"
+    CYCLE_HARDWARE = "cycle_hardware"
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +111,19 @@ class KernelAssemblyRequest:
     nozzle_architecture: NozzleArchitecture | str = NozzleArchitecture.RAO_BELL
     run_fem: bool = True
     export_vdb: bool = True
+    injector_architecture: str = "COAXIAL_SWIRL"
+    ox_port_standard: str = "AN-8"
+    fuel_port_standard: str = "AN-6"
+    coolant_passes: int = 2
+    chamber_z_m: tuple[float, ...] | None = None
+    chamber_r_inner_m: tuple[float, ...] | None = None
+    plug_z_m: tuple[float, ...] | None = None
+    plug_r_outer_m: tuple[float, ...] | None = None
+    t_liner_curve_m: tuple[float, ...] | None = None
+    t_jacket_curve_m: tuple[float, ...] | None = None
+    ox_orifice_diameter_m: float = 0.0014
+    fuel_orifice_diameter_m: float = 0.0011
+    n_injector_elements: int = 24
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,9 +200,10 @@ class KernelAssemblyResult:
     dfm: KernelDfmSummary
     fem: KernelFemSummary | None
     elapsed_ms: float
+    monolithic_metadata: dict[str, Any] | None = None
 
     def to_api_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "artifact_id": self.artifact_id,
             "pico_id": self.pico_id,
             "kernel_mode": self.kernel_mode.value,
@@ -203,6 +221,9 @@ class KernelAssemblyResult:
             "fem": self.fem.to_dict() if self.fem is not None else None,
             "elapsed_ms": round(self.elapsed_ms, 2),
         }
+        if self.monolithic_metadata is not None:
+            out["monolithic_metadata"] = self.monolithic_metadata
+        return out
 
 
 # --------------------------------------------------------------------------- #
@@ -480,6 +501,49 @@ class _PicoGKRuntime:
         finally:
             self.lib.VdbFile_Destroy(h_inst, h_vdb)
 
+    def render_beam_network_to_mesh_and_vdb(
+        self,
+        beams_mm: Sequence[tuple[Sequence[float], Sequence[float], float, float]],
+        *,
+        voxel_size_mm: float = 1.0,
+        vdb_out_path: Path | None = None,
+        field_name: str = "picogk_lattice",
+    ) -> tuple[trimesh.Trimesh, float, Path | None]:
+        """Render a beam/lattice list inside ``picogk.26.so`` OpenVDB & extract SI mesh + .vdb."""
+        if not beams_mm:
+            return trimesh.Trimesh(), 0.0, None
+        h_inst = self.lib.Library_hCreateInstance(float(max(0.25, voxel_size_mm)))
+        try:
+            h_lat = self.lib.Lattice_hCreate(h_inst)
+            h_vox = self.lib.Voxels_hCreate(h_inst)
+            try:
+                add_beam = self.lib.Lattice_AddBeam
+                for p0, p1, r0, r1 in beams_mm:
+                    v0 = _PKVector3(float(p0[0]), float(p0[1]), float(p0[2]))
+                    v1 = _PKVector3(float(p1[0]), float(p1[1]), float(p1[2]))
+                    add_beam(
+                        h_inst,
+                        h_lat,
+                        ctypes.byref(v0),
+                        ctypes.byref(v1),
+                        float(max(0.15, r0)),
+                        float(max(0.15, r1)),
+                        True,
+                    )
+                self.lib.Voxels_RenderLattice(h_inst, h_vox, h_lat)
+                mesh, vol_cm3 = self.extract_trimesh(h_inst, h_vox)
+                saved_vdb = (
+                    self.save_vdb(h_inst, vdb_out_path, [(field_name, h_vox)])
+                    if vdb_out_path is not None
+                    else None
+                )
+                return mesh, vol_cm3, saved_vdb
+            finally:
+                self.lib.Voxels_Destroy(h_inst, h_vox)
+                self.lib.Lattice_Destroy(h_inst, h_lat)
+        finally:
+            self.lib.Library_DestroyInstance(h_inst)
+
 
 _PICOGK_RUNTIME_CACHE: _PicoGKRuntime | None | bool = False
 
@@ -513,11 +577,125 @@ def _require_gk() -> None:
         raise RuntimeError("polecat_gk/polecat_sk kernel unavailable; rebuild with maturin develop --release.")
 
 
-def _sdf_to_trimesh(field: SparseFieldProtocol) -> trimesh.Trimesh:
-    ext: ExtractedMeshProtocol = field.extract_mesh()
+def _extracted_to_trimesh(ext: ExtractedMeshProtocol) -> trimesh.Trimesh:
     verts = np.asarray(ext.vertices, dtype=np.float32)
     faces = np.asarray(ext.triangles, dtype=np.int64)
     return trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+
+
+def _sdf_to_trimesh(field: SparseFieldProtocol) -> trimesh.Trimesh:
+    return _extracted_to_trimesh(field.extract_mesh())
+
+
+def _resolve_nozzle_routing_kind(arch: NozzleArchitecture | str) -> str:
+    raw = arch.value if isinstance(arch, NozzleArchitecture) else str(arch).strip().upper()
+    if raw == "TOROIDAL_AEROSPIKE":
+        return "TOROIDAL_AEROSPIKE"
+    if raw == "CONICAL":
+        return "DE_LAVAL_CONICAL"
+    return "RAO_BELL"
+
+
+def _build_monolithic_engine_parts(
+    req: KernelAssemblyRequest,
+) -> tuple[SparseFieldProtocol, dict[str, trimesh.Trimesh], float, dict[str, Any]]:
+    """Invoke Stage 41 ``polecat_sk.MonolithicEngineBody`` single-subtraction builder."""
+    import polecat_sk as _sk
+
+    nozzle_kind = _resolve_nozzle_routing_kind(req.nozzle_architecture)
+    vx_mm = min(2.4, max(0.75, float(req.voxel_size_mm)))
+    if req.chamber_z_m is not None and req.chamber_r_inner_m is not None:
+        ch_z = [float(v) for v in req.chamber_z_m]
+        ch_r = [float(v) for v in req.chamber_r_inner_m]
+    elif nozzle_kind == "TOROIDAL_AEROSPIKE":
+        sp = _aerospike_profile(req.outer_diameter_m, req.length_m, req.truncation_fraction)
+        ch_z = [sp["z0"], sp["z0"] + 0.024, 0.5 * (sp["z0"] + sp["z_lip"]), sp["z_lip"]]
+        ch_r = [
+            sp["r_lip"] + 0.006,
+            sp["r_lip"] + 0.006,
+            sp["r_lip"] + 0.004,
+            sp["r_lip"],
+        ]
+    else:
+        ch_z, ch_r = _nozzle_contour_zr(
+            req.outer_diameter_m, req.length_m, req.wall_thickness_m, req.throat_ratio, n_pts=6
+        )
+
+    if req.plug_z_m is not None and req.plug_r_outer_m is not None:
+        pl_z = [float(v) for v in req.plug_z_m]
+        pl_r = [float(v) for v in req.plug_r_outer_m]
+    else:
+        sp = _aerospike_profile(req.outer_diameter_m, req.length_m, req.truncation_fraction)
+        pl_z = [sp["z0"], 0.5 * (sp["z0"] + sp["z_lip"]), sp["z_lip"], sp["z_tip"]]
+        pl_r = [
+            sp["r_spike_root"],
+            sp["r_spike_root"] * 0.96,
+            sp["r_spike_root"] * 0.88,
+            sp["r_base"],
+        ]
+
+    n_st = len(ch_z)
+    t_liner = (
+        [float(v) for v in req.t_liner_curve_m]
+        if req.t_liner_curve_m is not None and len(req.t_liner_curve_m) == n_st
+        else [max(0.0016, 0.44 * req.wall_thickness_m) for _ in range(n_st)]
+    )
+    t_jacket = (
+        [float(v) for v in req.t_jacket_curve_m]
+        if req.t_jacket_curve_m is not None and len(req.t_jacket_curve_m) == n_st
+        else [max(0.0024, 0.72 * req.wall_thickness_m) for _ in range(n_st)]
+    )
+
+    body = _sk.MonolithicEngineBody(  # type: ignore[attr-defined]
+        nozzle_kind=nozzle_kind,
+        injector_arch=req.injector_architecture,
+        ox_port_standard=req.ox_port_standard,
+        fuel_port_standard=req.fuel_port_standard,
+        chamber_z_m=ch_z,
+        chamber_r_inner_m=ch_r,
+        plug_z_m=pl_z,
+        plug_r_outer_m=pl_r,
+        t_liner_curve_m=t_liner,
+        t_jacket_curve_m=t_jacket,
+        coolant_passes=int(req.coolant_passes),
+        n_cowl_channels=max(12, min(48, int(req.coolant_channel_count))),
+        n_plug_channels=max(8, min(24, int(req.coolant_channel_count) // 2)),
+        helix_angle_deg=float(req.helical_twist_deg),
+        n_injector_elements=max(8, int(req.n_injector_elements)),
+        ox_orifice_diameter_m=float(req.ox_orifice_diameter_m),
+        fuel_orifice_diameter_m=float(req.fuel_orifice_diameter_m),
+        voxel_size_mm=vx_mm,
+    )
+    rep = body.build()
+    solid_mesh = _extracted_to_trimesh(rep.mesh)
+    wet_mesh = _extracted_to_trimesh(rep.wet_fluid_mesh)
+    parts: dict[str, trimesh.Trimesh] = {
+        "monolithic_body": solid_mesh,
+        "cooling_channels": wet_mesh,
+    }
+    meta = {
+        "nozzle_kind": nozzle_kind,
+        "injector_architecture": req.injector_architecture,
+        "wet_fluid_volume_cm3": round(float(rep.wet_fluid_volume_cm3), 3),
+        "min_orifice_diameter_mm": round(float(rep.min_orifice_diameter_mm), 3),
+        "ox_manifold_inlet_area_mm2": round(float(rep.ox_manifold_inlet_area_mm2), 2),
+        "ox_manifold_tail_area_mm2": round(float(rep.ox_manifold_tail_area_mm2), 2),
+        "fuel_manifold_inlet_area_mm2": round(float(rep.fuel_manifold_inlet_area_mm2), 2),
+        "ports": [
+            {
+                "label": lbl,
+                "standard": std,
+                "wrench_clearance_mm": round(float(wc), 2),
+                "overhang_angle_deg": round(float(ov), 1),
+            }
+            for (lbl, std, wc, ov) in rep.port_summaries
+        ],
+        "sensor_taps": [
+            {"standard": std, "z_mm": round(float(z_mm), 2), "bore_mm": round(float(b_mm), 2)}
+            for (std, z_mm, b_mm) in rep.sensor_taps
+        ],
+    }
+    return rep.field, parts, float(rep.solid_volume_cm3), meta
 
 
 def _build_native_sdf_parts(
@@ -769,6 +947,7 @@ def _build_picogk_parts(
 _PRESET_COLORS: Final[dict[str, tuple[int, int, int, int]]] = {
     "casing": (142, 149, 158, 255),
     "nozzle": (55, 65, 81, 255),
+    "monolithic_body": (168, 132, 92, 255),
     "regen_liner": (217, 119, 6, 255),
     "cooling_channels": (56, 189, 248, 255),
     "outer_jacket": (148, 163, 184, 255),
@@ -880,13 +1059,58 @@ def route_geometry_kernel(
     picogk_loaded = picogk_rt is not None
     vdb_path: Path | None = None
     backend_used = request.kernel_mode.value
+    monolithic_meta: dict[str, Any] | None = None
 
-    if request.kernel_mode is GeometryKernelMode.PICOGK_OPENVDB and picogk_rt is not None:
+    if request.preset is PicoGKPreset.MONOLITHIC_ENGINE:
+        validation_field, parts, enclosed_vol_cm3, monolithic_meta = _build_monolithic_engine_parts(
+            request
+        )
+        if picogk_rt is not None and request.kernel_mode in (
+            GeometryKernelMode.PICOGK_OPENVDB,
+            GeometryKernelMode.HYBRID_FUSION,
+            GeometryKernelMode.POLECAT_PICOGK_FUSION,
+        ):
+            mapped_preset = (
+                PicoGKPreset.AEROSPIKE_PLUG
+                if _resolve_nozzle_routing_kind(request.nozzle_architecture) == "TOROIDAL_AEROSPIKE"
+                else PicoGKPreset.REGEN_JACKET_LATTICE
+            )
+            pico_req = KernelAssemblyRequest(
+                kernel_mode=request.kernel_mode,
+                preset=mapped_preset,
+                outer_diameter_m=request.outer_diameter_m,
+                length_m=request.length_m,
+                wall_thickness_m=request.wall_thickness_m,
+                throat_ratio=request.throat_ratio,
+                coolant_channel_count=request.coolant_channel_count,
+                helical_twist_deg=request.helical_twist_deg,
+                truncation_fraction=request.truncation_fraction,
+                voxel_size_mm=max(1.25, request.voxel_size_mm),
+                export_vdb=request.export_vdb,
+            )
+            vdb_parts, _, vdb_path = _build_picogk_parts(
+                picogk_rt, pico_req, vdb_out_path=vdb_candidate
+            )
+            if request.kernel_mode in (
+                GeometryKernelMode.HYBRID_FUSION,
+                GeometryKernelMode.POLECAT_PICOGK_FUSION,
+            ):
+                for k, v in vdb_parts.items():
+                    if k not in parts:
+                        parts[k] = v
+                backend_used = f"{request.kernel_mode.value} (OpenVDB+MonolithicSK)"
+            else:
+                backend_used = "PICOGK_OPENVDB+MonolithicSK"
+    elif request.kernel_mode is GeometryKernelMode.PICOGK_OPENVDB and picogk_rt is not None:
         parts, enclosed_vol_cm3, vdb_path = _build_picogk_parts(
             picogk_rt, request, vdb_out_path=vdb_candidate
         )
         validation_field = _build_matched_validation_field(request)
-    elif request.kernel_mode is GeometryKernelMode.HYBRID_FUSION and picogk_rt is not None:
+    elif (
+        request.kernel_mode
+        in (GeometryKernelMode.HYBRID_FUSION, GeometryKernelMode.POLECAT_PICOGK_FUSION)
+        and picogk_rt is not None
+    ):
         parts, enclosed_vol_cm3, vdb_path = _build_picogk_parts(
             picogk_rt, request, vdb_out_path=vdb_candidate
         )
@@ -912,7 +1136,7 @@ def route_geometry_kernel(
             )
             parts["cooling_channels"] = _sdf_to_trimesh(ch_sdf_field)
         validation_field = _build_matched_validation_field(request)
-        backend_used = "HYBRID_FUSION (OpenVDB+polecat_sk)"
+        backend_used = f"{request.kernel_mode.value} (OpenVDB+polecat_sk)"
     else:
         validation_field, parts, enclosed_vol_cm3 = _build_native_sdf_parts(request)
         if request.kernel_mode is not GeometryKernelMode.POLECAT_NATIVE:
@@ -1001,6 +1225,7 @@ def route_geometry_kernel(
         dfm=dfm_summary,
         fem=fem_summary,
         elapsed_ms=elapsed_ms,
+        monolithic_metadata=monolithic_meta,
     )
 
 
@@ -1051,3 +1276,87 @@ def build_picogk_voxel_assembly(
         export_vdb=bool(export_vdb),
     )
     return route_geometry_kernel(req, output_root=output_root, db_path=db_path)
+
+
+def execute_dual_kernel_fusion(
+    sdf_node: Any,
+    *,
+    name: str = "fused_component",
+    backend_mode: GeometryKernelMode | str = GeometryKernelMode.POLECAT_PICOGK_FUSION,
+    refinement_zones: Sequence[Any] = (),
+    lattice_beams_mm: Sequence[tuple[Sequence[float], Sequence[float], float, float]] = (),
+    use_adaptive_octree: bool = True,
+    min_cell_size_mm: float = 0.02,
+    max_cell_size_mm: float = 2.0,
+    voxel_size_mm: float = 1.25,
+    reconstruct_brep: bool = True,
+    evaluate_dfm: bool = True,
+    vdb_out_path: Path | None = None,
+) -> dict[str, Any]:
+    """Execute ``polecat_sk.KernelFusionEngine`` + live ``picogk.26.so`` OpenVDB beam/VDB handoff."""
+    import polecat_sk
+
+    mode_str = (
+        backend_mode.value if isinstance(backend_mode, GeometryKernelMode) else str(backend_mode)
+    ).upper()
+    rust_mode = (
+        "POLECAT_NATIVE"
+        if mode_str == "POLECAT_NATIVE"
+        else "POLECAT_PICOGK_FUSION"
+    )
+    engine = polecat_sk.KernelFusionEngine(rust_mode)
+    beams_list = [
+        (
+            [float(p0[0]), float(p0[1]), float(p0[2])],
+            [float(p1[0]), float(p1[1]), float(p1[2])],
+            float(r0),
+            float(r1),
+        )
+        for p0, p1, r0, r1 in lattice_beams_mm
+    ]
+    report = engine.execute_recipe(
+        sdf_node,
+        name=name,
+        refinement_zones=list(refinement_zones) if refinement_zones else None,
+        lattice_beams_mm=beams_list,
+        use_adaptive_octree=bool(use_adaptive_octree),
+        min_cell_size_mm=float(min_cell_size_mm),
+        max_cell_size_mm=float(max_cell_size_mm),
+        voxel_size_mm=float(voxel_size_mm),
+        reconstruct_brep=bool(reconstruct_brep),
+        evaluate_dfm=bool(evaluate_dfm),
+    )
+
+    picogk_mesh: trimesh.Trimesh | None = None
+    picogk_vol_cm3 = 0.0
+    saved_vdb: Path | None = None
+    picogk_rt = _get_picogk_runtime()
+    if rust_mode == "POLECAT_PICOGK_FUSION" and picogk_rt is not None and beams_list:
+        picogk_mesh, picogk_vol_cm3, saved_vdb = picogk_rt.render_beam_network_to_mesh_and_vdb(
+            beams_list,
+            voxel_size_mm=max(0.55, float(voxel_size_mm) * 0.65),
+            vdb_out_path=vdb_out_path,
+            field_name=f"{name}_picogk_openvdb",
+        )
+        if len(picogk_mesh.vertices) > 0 and len(picogk_mesh.faces) > 0:
+            v_bytes = np.asarray(picogk_mesh.vertices, dtype=np.float32).tobytes()
+            i_bytes = np.asarray(picogk_mesh.faces, dtype=np.uint32).tobytes()
+            zero_buf = polecat_sk.ZeroCopyMeshBuffer.from_le_bytes(
+                f"{name}_picogk_openvdb", v_bytes, i_bytes
+            )
+            report.ingest_picogk_mesh(zero_buf)
+
+    mbuf = report.mesh_buffer()
+    verts = np.asarray(mbuf.vertices_xyz(), dtype=np.float32).reshape((-1, 3))
+    faces = np.asarray(mbuf.indices(), dtype=np.uint32).reshape((-1, 3))
+    fused_mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+
+    return {
+        "report": report,
+        "mesh": fused_mesh,
+        "picogk_mesh": picogk_mesh,
+        "picogk_volume_cm3": float(picogk_vol_cm3),
+        "picogk_native_loaded": picogk_rt is not None,
+        "vdb_path": saved_vdb,
+        "sparse_field": report.sparse_field(),
+    }

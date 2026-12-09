@@ -309,9 +309,12 @@ def _build_analytical_solid_from_report(
 
     # Case 3: Revolved nozzle / aerospike / conical frustum assemblies
     if cones or revs:
-        rev_part = _build_revolved_contour_solid(faces, dom_ax)
-        if rev_part is not None:
-            return rev_part
+        try:
+            rev_part = _build_revolved_contour_solid(faces, dom_ax)
+            if rev_part is not None:
+                return rev_part
+        except Exception:
+            pass
 
     # Case 4: Flanged / stepped cylindrical shells + internal bores
     coax_ext, coax_int, off_axis_int = _collect_cylinders(faces, dom_ax)

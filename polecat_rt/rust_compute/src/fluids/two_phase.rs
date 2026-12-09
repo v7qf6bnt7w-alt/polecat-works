@@ -6,25 +6,25 @@ const P_ATM_PA: f64 = 101_325.0;
 const GRAVITY_M_S2: f64 = 9.806_65;
 
 #[derive(Clone, Copy, Debug)]
-struct CoolantProps {
-    rho_l_kg_m3: f64,
-    rho_v_1atm_kg_m3: f64,
-    cp_l_j_kg_k: f64,
-    cp_v_j_kg_k: f64,
-    mu_l_ref_pa_s: f64,
-    t_mu_ref_k: f64,
-    b_visc_k: f64,
-    k_l_w_m_k: f64,
-    h_fg_j_kg: f64,
-    sigma_n_m: f64,
-    t_sat_1atm_k: f64,
-    t_crit_k: f64,
-    p_crit_pa: f64,
-    molar_mass_kg_mol: f64,
+pub(crate) struct CoolantProps {
+    pub(crate) rho_l_kg_m3: f64,
+    pub(crate) rho_v_1atm_kg_m3: f64,
+    pub(crate) cp_l_j_kg_k: f64,
+    pub(crate) cp_v_j_kg_k: f64,
+    pub(crate) mu_l_ref_pa_s: f64,
+    pub(crate) t_mu_ref_k: f64,
+    pub(crate) b_visc_k: f64,
+    pub(crate) k_l_w_m_k: f64,
+    pub(crate) h_fg_j_kg: f64,
+    pub(crate) sigma_n_m: f64,
+    pub(crate) t_sat_1atm_k: f64,
+    pub(crate) t_crit_k: f64,
+    pub(crate) p_crit_pa: f64,
+    pub(crate) molar_mass_kg_mol: f64,
 }
 
 impl CoolantProps {
-    fn from_id(coolant_id: &str) -> Self {
+    pub(crate) fn from_id(coolant_id: &str) -> Self {
         let upper = coolant_id.to_ascii_uppercase();
         if upper.contains("ETHANOL") || upper.contains("E75") {
             Self {
@@ -115,13 +115,13 @@ impl CoolantProps {
         }
     }
 
-    fn mu_l(&self, t_k: f64) -> f64 {
+    pub(crate) fn mu_l(&self, t_k: f64) -> f64 {
         let t_clamped = t_k.clamp(0.4 * self.t_mu_ref_k, self.t_crit_k * 1.4);
         let expo = self.b_visc_k * ((1.0 / t_clamped) - (1.0 / self.t_mu_ref_k));
         (self.mu_l_ref_pa_s * expo.clamp(-3.5, 3.5).exp()).clamp(5.0e-6, 0.08)
     }
 
-    fn t_sat_at_pressure(&self, p_pa: f64) -> (f64, f64) {
+    pub(crate) fn t_sat_at_pressure(&self, p_pa: f64) -> (f64, f64) {
         let p = p_pa.max(1.0e4);
         if p >= self.p_crit_pa {
             // Supercritical pseudocritical transition: no boiling interface, smooth pseudo-enthalpy span
@@ -143,13 +143,13 @@ impl CoolantProps {
         (t_sat, h_fg_eff)
     }
 
-    fn vapor_density(&self, p_pa: f64, t_sat_k: f64) -> f64 {
+    pub(crate) fn vapor_density(&self, p_pa: f64, t_sat_k: f64) -> f64 {
         let scaled = self.rho_v_1atm_kg_m3 * (p_pa / P_ATM_PA) * (self.t_sat_1atm_k / t_sat_k);
         scaled.clamp(0.2, 0.55 * self.rho_l_kg_m3)
     }
 }
 
-fn haaland_friction(re: f64, rel_roughness: f64) -> f64 {
+pub(crate) fn haaland_friction(re: f64, rel_roughness: f64) -> f64 {
     if re < 2300.0 {
         return (64.0 / re.max(100.0)).clamp(0.015, 0.15);
     }
