@@ -12,3 +12,4 @@ pub mod eikonal;
 pub mod metrology;
 pub mod primitives;
 pub mod sparse_grid;
+pub mod vdb_io;

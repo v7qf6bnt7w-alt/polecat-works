@@ -138,6 +138,61 @@ fn spawn_polecat_sidecar(app: &tauri::AppHandle, state: &SidecarState) -> Result
     wait_for_sidecar_health(Duration::from_secs(15))
 }
 
+fn call_sidecar_bytes(url: &str, method: &str, timeout_secs: u64) -> Result<Vec<u8>, String> {
+    let req = if method.eq_ignore_ascii_case("POST") {
+        ureq::post(url)
+    } else {
+        ureq::get(url)
+    }
+    .timeout(Duration::from_secs(timeout_secs));
+
+    let resp = match req.call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, r)) => {
+            let body = r.into_string().unwrap_or_default();
+            return Err(format!("Backend HTTP {code}: {body}"));
+        }
+        Err(e) => {
+            return Err(format!("Sidecar request failed: {e}"));
+        }
+    };
+
+    let mut bytes: Vec<u8> = Vec::new();
+    resp.into_reader()
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed reading artifact bytes: {e}"))?;
+    Ok(bytes)
+}
+
+fn resolve_export_path(dest_path: Option<String>, default_filename: &str) -> Result<PathBuf, String> {
+    if let Some(chosen_file) = dest_path {
+        let p = PathBuf::from(chosen_file);
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed creating export directory: {e}"))?;
+            }
+        }
+        Ok(p)
+    } else {
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from);
+        let target_dir = repo_root
+            .map(|r| r.join("outputs").join("exports"))
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads")))
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        std::fs::create_dir_all(&target_dir)
+            .map_err(|e| format!("Failed creating export directory: {e}"))?;
+        let safe_name = PathBuf::from(default_filename)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "polecat_export.bin".to_string());
+        Ok(target_dir.join(safe_name))
+    }
+}
+
 #[tauri::command]
 fn export_manufacturing_pack(
     run_id: String,
@@ -151,33 +206,17 @@ fn export_manufacturing_pack(
         "http://{}:{}/api/artifacts/{}/export-pack",
         SIDECAR_HOST, SIDECAR_PORT, run_id
     );
-    let resp = ureq::post(&url)
-        .timeout(Duration::from_secs(90))
-        .call()
-        .map_err(|e| format!("Failed to generate & fetch manufacturing pack: {e}"))?;
+    let bytes = call_sidecar_bytes(&url, "POST", 180)?;
 
-    let mut bytes: Vec<u8> = Vec::new();
-    resp.into_reader()
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("Failed reading pack bytes: {e}"))?;
-
-    let out_path = if let Some(chosen_file) = dest_path {
-        let p = PathBuf::from(chosen_file);
-        if let Some(parent) = p.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed creating export directory: {e}"))?;
-            }
-        }
-        p
-    } else {
-        let target_dir = dest_dir
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads")))
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let out_path = if dest_path.is_some() {
+        resolve_export_path(dest_path, &format!("polecat_{run_id}_manufacturing_pack.zip"))?
+    } else if let Some(dir_str) = dest_dir {
+        let target_dir = PathBuf::from(dir_str);
         std::fs::create_dir_all(&target_dir)
             .map_err(|e| format!("Failed creating export directory: {e}"))?;
         target_dir.join(format!("polecat_{}_manufacturing_pack.zip", run_id))
+    } else {
+        resolve_export_path(None, &format!("polecat_{run_id}_manufacturing_pack.zip"))?
     };
 
     let mut file =
@@ -188,13 +227,37 @@ fn export_manufacturing_pack(
     Ok(out_path.to_string_lossy().into_owned())
 }
 
+#[tauri::command]
+fn save_artifact_from_url(
+    url: String,
+    method: Option<String>,
+    dest_path: Option<String>,
+    default_filename: String,
+) -> Result<String, String> {
+    let prefix = format!("http://{}:{}/", SIDECAR_HOST, SIDECAR_PORT);
+    if !url.starts_with(&prefix) || url.contains("..") {
+        return Err(format!("Refusing unsafe artifact URL: {url}"));
+    }
+    let http_method = method.unwrap_or_else(|| "GET".to_string());
+    let bytes = call_sidecar_bytes(&url, &http_method, 180)?;
+    let out_path = resolve_export_path(dest_path, &default_filename)?;
+    let mut file =
+        File::create(&out_path).map_err(|e| format!("Failed creating export file: {e}"))?;
+    std::io::Write::write_all(&mut file, &bytes)
+        .map_err(|e| format!("Failed writing export file: {e}"))?;
+    Ok(out_path.to_string_lossy().into_owned())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .manage(SidecarState::default())
-        .invoke_handler(tauri::generate_handler![export_manufacturing_pack])
+        .invoke_handler(tauri::generate_handler![
+            export_manufacturing_pack,
+            save_artifact_from_url
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
             let state = app.state::<SidecarState>();

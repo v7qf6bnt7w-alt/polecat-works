@@ -260,7 +260,7 @@ def _build_design_requirements(req: MonolithicSynthesisRequest) -> DesignRequire
     if req.propulsion_regime is PropulsionRegime.HYBRID:
         hybrid_cfg = HybridMotorConfig(
             propellant_pair_id=req.propellant_pair_id,
-            of_ratio_target=req.of_ratio,
+            of_ratio_target=min(4.5, max(1.2, float(req.of_ratio))),
             oxidizer_tank_pressure_Pa=max(req.design_chamber_pressure_Pa * 1.32, 3.0e6),
         )
     else:

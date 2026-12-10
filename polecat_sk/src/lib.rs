@@ -31,6 +31,7 @@ fn polecat_sk(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_gk::ssub_g2, m)?)?;
     m.add_function(wrap_pyfunction!(py_gk::estimate_fillet_kt, m)?)?;
     m.add_function(wrap_pyfunction!(py_gk::reconstruct_brep_primitives, m)?)?;
+    m.add_function(wrap_pyfunction!(py_gk::inspect_vdb_file, m)?)?;
 
     m.add_class::<py_cam::PyLatheProgram>()?;
     m.add_class::<py_cam::PyLpbfSliceStack>()?;

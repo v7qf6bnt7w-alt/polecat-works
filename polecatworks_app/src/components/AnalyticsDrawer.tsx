@@ -1,6 +1,4 @@
 import React, { useCallback, useMemo, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { save } from "@tauri-apps/plugin-dialog";
 import ReactECharts from "echarts-for-react";
 import { Activity, Award, Download, Flame, Gauge, Rocket, ShieldCheck, ShieldX } from "lucide-react";
 import {
@@ -14,6 +12,7 @@ import {
   TurbopumpPayload,
   VehicleAirframeConfig,
 } from "../types/polecat";
+import { extractHttpError, saveBackendArtifact } from "../utils/exportDownload";
 
 interface AnalyticsDrawerProps {
   apiBase?: string;
@@ -24,6 +23,7 @@ interface AnalyticsDrawerProps {
   onSelectRun: (runId: string) => void;
   onExportManufacturingPack?: (runId: string) => void;
   onExportLog?: (message: string) => void;
+  onToast?: (toast: { kind: "ok" | "error"; message: string; path?: string }) => void;
   onUpdateSummary?: (patch: Partial<RunSummaryPayload>) => void;
   exportingPack?: boolean;
   lastExportMessage?: string | null;
@@ -67,6 +67,7 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
   onSelectRun,
   onExportManufacturingPack,
   onExportLog,
+  onToast,
   onUpdateSummary,
   exportingPack: externalExportingPack,
   lastExportMessage: externalExportMessage,
@@ -100,7 +101,7 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
         method: "POST",
       });
       if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
+        throw new Error(await extractHttpError(resp));
       }
       const cfdData: NozzleCFDTelemetry = await resp.json();
       setCfdStamp(Date.now());
@@ -112,20 +113,21 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
         },
       });
       onExportLog?.(
-        `[CFD] SU2 converged: Cf=${cfdData.Cf_cfd.toFixed(3)}, eta=${cfdData.eta_nozzle_cfd.toFixed(3)}, sep=${String(cfdData.flow_separation_detected)}`
+        `[CFD] ${cfdData.solver_backend ?? "SU2_CFD"} converged: Cf=${cfdData.Cf_cfd.toFixed(3)}, eta=${cfdData.eta_nozzle_cfd.toFixed(3)}, sep=${String(cfdData.flow_separation_detected)}`
       );
     } catch (err) {
       onExportLog?.(`[ERROR] SU2 CFD failed: ${String(err)}`);
+      onToast?.({ kind: "error", message: `Nozzle CFD failed: ${String(err)}` });
     } finally {
       setRunningCfd(false);
     }
-  }, [activeRunId, apiBase, onExportLog, onUpdateSummary, summary]);
+  }, [activeRunId, apiBase, onExportLog, onToast, onUpdateSummary, summary]);
 
   const handleRunRocketPyFlight = useCallback(async () => {
     if (!activeRunId) return;
     setRunningFlight(true);
     try {
-      onExportLog?.(`[Mission] Running RocketPy 6-DoF flight simulation for ${activeRunId}...`);
+      onExportLog?.(`[Mission] Running 6-DoF flight simulation for ${activeRunId}...`);
       const resp = await fetch(
         `${apiBase}/api/runs/${encodeURIComponent(activeRunId)}/flight`,
         {
@@ -135,19 +137,20 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
         }
       );
       if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
+        throw new Error(await extractHttpError(resp));
       }
       const flightData: FlightMissionTelemetry = await resp.json();
       onUpdateSummary?.({ flight: flightData });
       onExportLog?.(
-        `[Mission] Apogee=${flightData.apogee_m.toFixed(0)} m, MaxMach=${flightData.max_mach.toFixed(2)}, V_rail=${flightData.rail_exit_velocity_m_s.toFixed(1)} m/s`
+        `[Mission] (${flightData.solver_backend ?? "6DoF"}) Apogee=${flightData.apogee_m.toFixed(0)} m, MaxMach=${flightData.max_mach.toFixed(2)}, MaxG=${(flightData.max_g ?? 0).toFixed(1)} g, V_rail=${flightData.rail_exit_velocity_m_s.toFixed(1)} m/s`
       );
     } catch (err) {
-      onExportLog?.(`[ERROR] RocketPy flight failed: ${String(err)}`);
+      onExportLog?.(`[ERROR] 6-DoF flight failed: ${String(err)}`);
+      onToast?.({ kind: "error", message: `6-DoF flight failed: ${String(err)}` });
     } finally {
       setRunningFlight(false);
     }
-  }, [activeRunId, airframeCfg, apiBase, onExportLog, onUpdateSummary]);
+  }, [activeRunId, airframeCfg, apiBase, onExportLog, onToast, onUpdateSummary]);
 
   const handleRunFluidsEval = useCallback(async () => {
     if (!activeRunId) return;
@@ -165,7 +168,7 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
         }
       );
       if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
+        throw new Error(await extractHttpError(resp));
       }
       const data: {
         feed_architecture: FeedArchitecture;
@@ -187,10 +190,11 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
       );
     } catch (err) {
       onExportLog?.(`[ERROR] Feed/turbopump solve failed: ${String(err)}`);
+      onToast?.({ kind: "error", message: `Fluids solve failed: ${String(err)}` });
     } finally {
       setRunningFluids(false);
     }
-  }, [activeRunId, apiBase, onExportLog, onUpdateSummary, selectedFeedArch, summary]);
+  }, [activeRunId, apiBase, onExportLog, onToast, onUpdateSummary, selectedFeedArch, summary]);
 
   const isExporting = externalExportingPack ?? internalExporting;
   const displayedExportMsg = internalExportMsg ?? externalExportMessage ?? null;
@@ -204,53 +208,45 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
 
     setInternalExporting(true);
     setInternalExportMsg(null);
-    const defaultZipName = `polecat_${activeRunId}_manufacturing_pack.zip`;
-    try {
-      if ("__TAURI_INTERNALS__" in window) {
-        const selectedPath = await save({
-          title: "Export Polecat Works STEP, DXF & Fabrication PDF Pack",
-          defaultPath: defaultZipName,
-          filters: [{ name: "ZIP Archive", extensions: ["zip"] }],
-        });
-        if (!selectedPath) {
-          setInternalExportMsg("Export cancelled");
-          return;
-        }
-        const savedPath = await invoke<string>("export_manufacturing_pack", {
-          runId: activeRunId,
-          destPath: selectedPath,
-        });
-        const msg = `Saved: ${savedPath}`;
-        setInternalExportMsg(msg);
-        onExportLog?.(`[Export] Manufacturing pack written to ${savedPath}`);
-      } else {
-        const resp = await fetch(
-          `${apiBase}/api/artifacts/${encodeURIComponent(activeRunId)}/export-pack`,
-          { method: "POST" }
-        );
-        if (!resp.ok) {
-          throw new Error(`HTTP ${resp.status}`);
-        }
-        const blob = await resp.blob();
-        const blobUrl = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = blobUrl;
-        link.download = defaultZipName;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        URL.revokeObjectURL(blobUrl);
-        setInternalExportMsg(`Downloaded ${defaultZipName}`);
-        onExportLog?.(`[Export] Downloaded ${defaultZipName}`);
-      }
-    } catch (err) {
-      const msg = `Export failed: ${String(err)}`;
-      setInternalExportMsg(msg);
-      onExportLog?.(`[ERROR] ${msg}`);
-    } finally {
-      setInternalExporting(false);
+    const saved = await saveBackendArtifact({
+      apiBase,
+      urlPath: `/api/artifacts/${encodeURIComponent(activeRunId)}/export-pack`,
+      defaultFilename: `polecat_${activeRunId}_manufacturing_pack.zip`,
+      dialogTitle: "Export Polecat Works CAD STEP, DXF, NGC, CLI & Specs Bundle",
+      filterName: "ZIP Archive",
+      extensions: ["zip"],
+      method: "POST",
+      onLog: onExportLog,
+      onToast,
+    });
+    if (saved) {
+      setInternalExportMsg(`Saved: ${saved}`);
+    } else {
+      setInternalExportMsg("Export failed (see console / toast)");
     }
-  }, [activeRunId, apiBase, onExportLog, onExportManufacturingPack]);
+    setInternalExporting(false);
+  }, [activeRunId, apiBase, onExportLog, onExportManufacturingPack, onToast]);
+
+  const handleExportCamPack = useCallback(async () => {
+    if (!activeRunId) return;
+    setInternalExporting(true);
+    setInternalExportMsg(null);
+    const saved = await saveBackendArtifact({
+      apiBase,
+      urlPath: `/api/artifacts/${encodeURIComponent(activeRunId)}/export-cam-pack`,
+      defaultFilename: `polecat_${activeRunId}_cam_slice_pack.zip`,
+      dialogTitle: "Export G-Code (.ngc) & LPBF Slice (.cli) Pack",
+      filterName: "ZIP Archive",
+      extensions: ["zip"],
+      method: "POST",
+      onLog: onExportLog,
+      onToast,
+    });
+    if (saved) {
+      setInternalExportMsg(`CAM Saved: ${saved}`);
+    }
+    setInternalExporting(false);
+  }, [activeRunId, apiBase, onExportLog, onToast]);
 
   // 1. Synchronized Dual/Triple-Axis Ballistics ECharts Option: Pc(t) bar, Thrust(t) N, Kn(t)
   const ballisticsOption = useMemo(() => {
@@ -1013,6 +1009,10 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
                       {summary.cfd.max_mach.toFixed(2)} / {(summary.cfd.peak_wall_heat_flux_W_m2 * 1e-6).toFixed(2)} MW/m²
                     </strong>
                   </div>
+                  <div className="col-span-2 px-2 py-0.5 rounded bg-[#090909] border border-[#242424] text-[10px] text-slate-400 flex justify-between">
+                    <span>Backend: {summary.cfd.solver_backend ?? "SU2_CFD"}</span>
+                    <span>{summary.cfd.iterations_completed} iters</span>
+                  </div>
                 </div>
               )}
             </div>
@@ -1104,6 +1104,15 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
                     {(summary?.flight?.rail_exit_velocity_m_s ?? 0).toFixed(1)} m/s / {(summary?.flight?.min_static_margin_calibers ?? 0).toFixed(2)} cal
                   </strong>
                 </div>
+                {summary?.flight && (
+                  <div className="col-span-2 px-2 py-0.5 rounded bg-[#090909] border border-[#242424] text-[10px] text-slate-400 flex justify-between">
+                    <span>
+                      MaxG: <strong className="text-slate-200">{(summary.flight.max_g ?? 0).toFixed(1)} g</strong> •
+                      Downrange: <strong className="text-slate-200">{(summary.flight.downrange_at_apogee_m ?? 0).toFixed(0)} m</strong>
+                    </span>
+                    <span>{summary.flight.solver_backend ?? "6-DoF RK4"}</span>
+                  </div>
+                )}
               </div>
             </div>
           </>
@@ -1286,7 +1295,7 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
           </div>
         )}
 
-        {/* Native Tauri Manufacturing Pack Export Button (STEP + DXF + PDF ZIP) */}
+        {/* Native Tauri Manufacturing & CAM/CLI Export Buttons */}
         <div className="pt-1 border-t border-[#242424] space-y-1.5">
           <button
             disabled={!activeRunId || isExporting}
@@ -1296,9 +1305,17 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
             <Download className="h-4 w-4" />
             <span>
               {isExporting
-                ? "Generating DXF/PDF & Bundling Pack..."
-                : "Export STEP & Manufacturing Pack"}
+                ? "Generating STEP/DXF/PDF & Bundling..."
+                : "Export CAD & Specs Bundle (.ZIP)"}
             </span>
+          </button>
+          <button
+            disabled={!activeRunId || isExporting}
+            onClick={handleExportCamPack}
+            className="w-full flex items-center justify-center gap-2 py-1.5 px-3 rounded bg-[#141414] hover:bg-[#1E293B] border border-sky-500/40 disabled:opacity-40 text-sky-300 font-telemetry font-bold text-[11px] uppercase tracking-wider transition"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>Export G-Code (.ngc) / CLI Slice Pack</span>
           </button>
           {displayedExportMsg && (
             <div className="font-telemetry text-[10px] text-emerald-300 truncate">

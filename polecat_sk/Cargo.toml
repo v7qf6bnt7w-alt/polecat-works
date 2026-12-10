@@ -1,6 +1,6 @@
 [package]
 name = "polecat_sk"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 description = "Polecat Shape Kernel (LEAP 71 ShapeKernel-inspired functional modulations, BaseShapes & monolithic aerospace generators)"
 

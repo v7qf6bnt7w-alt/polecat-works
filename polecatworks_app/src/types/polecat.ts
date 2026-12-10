@@ -163,12 +163,14 @@ export interface NozzleCFDTelemetry {
   Cf_ideal: number;
   eta_nozzle_cfd: number;
   thrust_cfd_N: number;
+  thrust_coeff_cf?: number;
   max_mach: number;
   peak_wall_heat_flux_W_m2: number;
   flow_separation_detected: boolean;
   separation_location_m: number | null;
   separation_reason: string;
   iterations_completed: number;
+  solver_backend?: string;
   mach_contour_url: string;
   wall_x_m: number[];
   wall_pressure_Pa: number[];
@@ -187,12 +189,20 @@ export interface FlightMissionTelemetry {
   min_static_margin_calibers: number;
   max_static_margin_calibers: number;
   burnout_time_s: number;
+  downrange_at_apogee_m?: number;
+  max_g?: number;
+  solver_backend?: string;
   t_s: number[];
   altitude_m: number[];
   velocity_m_s: number[];
   acceleration_m_s2: number[];
   mach_profile: number[];
   dynamic_pressure_Pa: number[];
+  downrange_m?: number[];
+  pitch_deg?: number[];
+  yaw_deg?: number[];
+  gimbal_pitch_deg?: number[];
+  gimbal_yaw_deg?: number[];
   airframe?: VehicleAirframeConfig;
 }
 
@@ -707,53 +717,33 @@ export interface PicoGKVoxelKernelPayload {
   elapsed_ms: number;
 }
 
-export interface MonolithicSynthesisPayload {
-  synthesis_id: string;
-  preset_name: string;
-  propulsion_regime: PropulsionRegime;
-  nozzle_architecture: NozzleArchitecture;
-  propellant_pair_id: string;
-  chamber_pressure_Pa: number;
-  avg_thrust_N: number;
-  specific_impulse_s: number;
-  mdot_total_kg_s: number;
-  of_ratio: number;
-  injector: {
-    delta_p_inj_Pa: number;
-    stiffness_ratio: number;
-    orifice_d_ox_mm: number;
-    orifice_d_fuel_mm: number;
+export interface VdbInspectResult {
+  vdb_id: string;
+  source_filename: string;
+  source_path: string;
+  glb_url: string;
+  glb_path: string;
+  grid_info: {
+    file_version: number;
+    lib_major: number;
+    lib_minor: number;
+    grid_name: string;
+    grid_type: string;
+    grid_class: string;
+    compression_flags: number;
+    voxel_size_mm: number;
+    active_voxel_count: number;
+    leaf_count: number;
+    file_size_bytes: number;
   };
-  regen_cooling: {
-    peak_hot_wall_temp_K: number;
-    coolant_outlet_temp_K: number;
-    coolant_pressure_drop_Pa: number;
-    thermal_margin_ok: boolean;
+  vertex_count: number;
+  triangle_count: number;
+  enclosed_volume_cm3: number;
+  part_names: string[];
+  dfm: {
+    overhang_area_pct: number;
+    min_wall_thickness_mm: number;
+    trapped_pocket_count: number;
+    dfm_passed: boolean;
   };
-  aerospike: {
-    sl_thrust_gain_pct: number;
-    truncation_fraction: number | null;
-    expansion_ratio: number | null;
-  } | null;
-  curves: {
-    t_s: number[];
-    Pc_bar: number[];
-    F_thrust_N: number[];
-  };
-  engine_cycle: EngineCyclePayload | null;
-  kernel: PicoGKVoxelKernelPayload;
-}
-
-export interface QualificationPackPayload {
-  pack_id: string;
-  zip_url: string;
-  blueprint_pdf_light_url: string;
-  blueprint_pdf_dark_url: string;
-  blueprint_dxf_url: string;
-  blueprint_svg_urls: string[];
-  cht_plot_url: string;
-  redline_h_url: string;
-  fmea_status: string;
-  cg_z_from_injector_mm: number;
-  archive_entries: string[];
 }

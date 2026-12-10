@@ -62,6 +62,7 @@ __all__ = [
     "PicoGKPreset",
     "build_picogk_voxel_assembly",
     "execute_dual_kernel_fusion",
+    "inspect_and_load_vdb",
     "is_picogk_available",
     "route_geometry_kernel",
 ]
@@ -399,6 +400,18 @@ class _PicoGKRuntime:
 
         lib.VdbFile_hCreate.argtypes = [u64]
         lib.VdbFile_hCreate.restype = u64
+        lib.VdbFile_hCreateFromFile.argtypes = [u64, ctypes.c_char_p]
+        lib.VdbFile_hCreateFromFile.restype = u64
+        lib.VdbFile_bIsValid.argtypes = [u64, u64]
+        lib.VdbFile_bIsValid.restype = ctypes.c_bool
+        lib.VdbFile_nFieldCount.argtypes = [u64, u64]
+        lib.VdbFile_nFieldCount.restype = i32
+        lib.VdbFile_GetFieldName.argtypes = [u64, u64, i32, ctypes.c_char_p]
+        lib.VdbFile_GetFieldName.restype = None
+        lib.VdbFile_nFieldType.argtypes = [u64, u64, i32]
+        lib.VdbFile_nFieldType.restype = i32
+        lib.VdbFile_hGetVoxels.argtypes = [u64, u64, i32]
+        lib.VdbFile_hGetVoxels.restype = u64
         lib.VdbFile_nAddVoxels.argtypes = [u64, u64, ctypes.c_char_p, u64]
         lib.VdbFile_nAddVoxels.restype = i32
         lib.VdbFile_bSaveToFile.argtypes = [u64, u64, ctypes.c_char_p]
@@ -541,6 +554,45 @@ class _PicoGKRuntime:
             finally:
                 self.lib.Voxels_Destroy(h_inst, h_vox)
                 self.lib.Lattice_Destroy(h_inst, h_lat)
+        finally:
+            self.lib.Library_DestroyInstance(h_inst)
+
+    def load_vdb_to_trimesh(
+        self,
+        vdb_path: Path,
+        *,
+        voxel_size_mm: float = 1.0,
+    ) -> tuple[trimesh.Trimesh, float, list[str]]:
+        """Load an external compressed ``.vdb`` via ``picogk.26.so`` into SI ``trimesh.Trimesh``."""
+        h_inst = self.lib.Library_hCreateInstance(float(max(0.2, voxel_size_mm)))
+        try:
+            h_vdb = self.lib.VdbFile_hCreateFromFile(h_inst, str(vdb_path).encode("utf-8"))
+            if not h_vdb or not bool(self.lib.VdbFile_bIsValid(h_inst, h_vdb)):
+                raise RuntimeError(f"PicoGK OpenVDB rejected file: {vdb_path}")
+            try:
+                count = int(self.lib.VdbFile_nFieldCount(h_inst, h_vdb))
+                names: list[str] = []
+                meshes: list[trimesh.Trimesh] = []
+                total_vol = 0.0
+                for idx in range(count):
+                    buf = ctypes.create_string_buffer(256)
+                    self.lib.VdbFile_GetFieldName(h_inst, h_vdb, idx, buf)
+                    names.append(buf.value.decode("utf-8", errors="replace"))
+                    h_vox = self.lib.VdbFile_hGetVoxels(h_inst, h_vdb, idx)
+                    if h_vox:
+                        try:
+                            m_i, v_i = self.extract_trimesh(h_inst, h_vox)
+                            if len(m_i.vertices) > 0:
+                                meshes.append(m_i)
+                            total_vol += v_i
+                        finally:
+                            self.lib.Voxels_Destroy(h_inst, h_vox)
+                if not meshes:
+                    raise RuntimeError(f"OpenVDB file contains no renderable voxel fields: {vdb_path}")
+                combined = meshes[0] if len(meshes) == 1 else trimesh.util.concatenate(meshes)
+                return combined, float(total_vol), names
+            finally:
+                self.lib.VdbFile_Destroy(h_inst, h_vdb)
         finally:
             self.lib.Library_DestroyInstance(h_inst)
 
@@ -1142,6 +1194,24 @@ def route_geometry_kernel(
         if request.kernel_mode is not GeometryKernelMode.POLECAT_NATIVE:
             backend_used = f"{request.kernel_mode.value}->POLECAT_NATIVE_FALLBACK"
 
+    # Guarantee compliant OpenVDB (.vdb) export whenever export_vdb=True across ALL kernel modes
+    if request.export_vdb and vdb_candidate is not None:
+        vdb_valid = False
+        if vdb_path is not None and vdb_path.is_file() and vdb_path.stat().st_size > 128:
+            try:
+                import polecat_sk as _sk
+
+                _sk.inspect_vdb_file(str(vdb_path))
+                vdb_valid = True
+            except Exception:
+                vdb_valid = False
+        if not vdb_valid:
+            try:
+                validation_field.export_vdb(str(vdb_candidate), grid_name=request.preset.value)
+                vdb_path = vdb_candidate
+            except Exception:
+                vdb_path = None
+
     # 1. polecat_gk SDF DFM + final mesh overhang audit
     dfm_rep = validation_field.analyze_dfm(
         build_dir=(0.0, 0.0, 1.0),
@@ -1359,4 +1429,91 @@ def execute_dual_kernel_fusion(
         "picogk_native_loaded": picogk_rt is not None,
         "vdb_path": saved_vdb,
         "sparse_field": report.sparse_field(),
+    }
+
+
+def inspect_and_load_vdb(
+    vdb_path: str | os.PathLike[str],
+    *,
+    output_root: str | os.PathLike[str] = _DEFAULT_OUTPUTS_ROOT,
+) -> dict[str, Any]:
+    """Validate an OpenVDB (``.vdb``) archive, reconstruct Dual Contouring mesh, and emit ``.glb``."""
+    import polecat_sk as _sk
+
+    src_path = Path(vdb_path).expanduser().resolve()
+    if not src_path.is_file():
+        raise FileNotFoundError(f"OpenVDB file not found: {src_path}")
+
+    grid_info = dict(_sk.inspect_vdb_file(str(src_path)))
+    parts: dict[str, trimesh.Trimesh] = {}
+    enclosed_vol_cm3 = 0.0
+    dfm_dict: dict[str, Any] = {
+        "overhang_area_pct": 0.0,
+        "min_wall_thickness_mm": 0.0,
+        "trapped_pocket_count": 0,
+        "dfm_passed": True,
+    }
+
+    try:
+        sf = _sk.SparseField.from_vdb(str(src_path))
+        ext = sf.extract_mesh()
+        mesh = _extracted_to_trimesh(ext)
+        enclosed_vol_cm3 = float(ext.volume_m3) * 1.0e6
+        if int(grid_info.get("leaf_count", 0)) == 0:
+            grid_info["leaf_count"] = int(sf.active_brick_count)
+        dfm_rep = sf.analyze_dfm(
+            build_dir=(0.0, 0.0, 1.0),
+            max_overhang_angle_deg=45.0,
+            min_wall_mm=0.70,
+        )
+        dfm_dict = {
+            "overhang_area_pct": float(dfm_rep.overhang_area_pct),
+            "min_wall_thickness_mm": float(dfm_rep.min_wall_thickness_mm),
+            "trapped_pocket_count": int(dfm_rep.trapped_pocket_count),
+            "max_overhang_angle_deg": float(dfm_rep.max_overhang_angle_deg_observed),
+            "dfm_passed": bool(dfm_rep.passed),
+        }
+        gkey = str(grid_info.get("grid_name") or "vdb_imported")
+        parts[gkey] = mesh
+    except Exception:
+        picogk_rt = _get_picogk_runtime()
+        if picogk_rt is None:
+            raise
+        vx_mm = float(grid_info.get("voxel_size_mm", 1.0))
+        mesh, enclosed_vol_cm3, names = picogk_rt.load_vdb_to_trimesh(
+            src_path,
+            voxel_size_mm=vx_mm if vx_mm >= 0.05 else 1.0,
+        )
+        gkey = names[0] if names else str(grid_info.get("grid_name") or "vdb_imported")
+        parts[gkey] = mesh
+
+    vdb_id = f"vdb_{uuid.uuid4().hex[:10]}"
+    art_dir = Path(output_root) / "runs" / vdb_id
+    art_dir.mkdir(parents=True, exist_ok=True)
+    glb_path = art_dir / "imported_vdb.glb"
+
+    max_extent = max(
+        0.08,
+        float(np.max(np.ptp(mesh.vertices, axis=0))) if len(mesh.vertices) > 0 else 0.15,
+    )
+    v_count, f_count = _export_multipart_glb(
+        parts,
+        glb_path,
+        fem_summary=None,
+        length_m=max_extent,
+        outer_diameter_m=max_extent,
+    )
+
+    return {
+        "vdb_id": vdb_id,
+        "source_filename": src_path.name,
+        "source_path": str(src_path),
+        "glb_url": f"/api/artifacts/{vdb_id}/imported_vdb.glb",
+        "glb_path": str(glb_path),
+        "grid_info": grid_info,
+        "vertex_count": int(v_count),
+        "triangle_count": int(f_count),
+        "enclosed_volume_cm3": float(enclosed_vol_cm3),
+        "part_names": list(parts.keys()),
+        "dfm": dfm_dict,
     }

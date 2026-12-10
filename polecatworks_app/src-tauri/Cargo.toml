@@ -1,6 +1,6 @@
 [package]
 name = "polecat-works-desktop"
-version = "1.1.0"
+version = "1.2.0"
 description = "Polecat Works Tauri v2 Desktop Shell & FastAPI Sidecar Manager"
 authors = ["Polecat Works Contributors"]
 edition = "2021"

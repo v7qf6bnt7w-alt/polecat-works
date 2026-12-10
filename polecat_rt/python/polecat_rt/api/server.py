@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import json
 import os
 import shutil
@@ -34,19 +35,22 @@ from pathlib import Path
 from typing import Any, Final, Literal
 
 import numpy as np
+import trimesh
 import uvicorn
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from polecat_rt._paths import find_repo_root
 from polecat_rt._version import __version__
 from polecat_rt.cad_bridge.aerospike_generator import AerospikeCADResult, generate_aerospike_cad
 from polecat_rt.cad_bridge.blueprint_generator import (
+    BlueprintMetadata,
     BlueprintTheme,
     QualificationPackRequest,
     build_complete_manufacturing_qualification_pack,
+    generate_engineering_blueprints,
 )
 from polecat_rt.cad_bridge.dfm_validator import (
     validate_aerospike_dfm,
@@ -60,6 +64,7 @@ from polecat_rt.cad_bridge.kernel_router import (
     KernelAssemblyRequest,
     PicoGKPreset,
     build_picogk_voxel_assembly,
+    inspect_and_load_vdb,
     is_picogk_available,
     route_geometry_kernel,
 )
@@ -473,6 +478,7 @@ class QualificationPackPayload(BaseModel):
 
     propulsion_regime: PropulsionRegime = PropulsionRegime.LIQUID_REGEN
     nozzle_architecture: NozzleArchitecture = NozzleArchitecture.TOROIDAL_AEROSPIKE
+    propellant_id: PropellantId = PropellantId.KNSO
     propellant_pair_id: PropellantPairId = PropellantPairId.LOX_ETHANOL_E100
     of_ratio: float = Field(default=1.65, ge=0.8, le=6.0)
     target_avg_thrust_N: float = Field(default=5000.0, gt=50.0, le=1.0e7)
@@ -492,6 +498,13 @@ class QualificationPackPayload(BaseModel):
     revision: str = "REV-A"
     primary_blueprint_theme: BlueprintTheme = "light"
 
+    @field_validator("nozzle_architecture", mode="before")
+    @classmethod
+    def _normalize_nozzle_arch(cls, v: Any) -> Any:
+        if isinstance(v, str) and v.strip().upper() == "DE_LAVAL_CONICAL":
+            return NozzleArchitecture.CONICAL.value
+        return v
+
     def to_pack_request(self) -> QualificationPackRequest:
         mat_raw = self.casing_material_id.strip()
         try:
@@ -501,6 +514,7 @@ class QualificationPackPayload(BaseModel):
         return QualificationPackRequest(
             propulsion_regime=self.propulsion_regime,
             nozzle_architecture=self.nozzle_architecture,
+            propellant_id=self.propellant_id,
             propellant_pair_id=self.propellant_pair_id,
             of_ratio=self.of_ratio,
             target_avg_thrust_N=self.target_avg_thrust_N,
@@ -752,22 +766,41 @@ class ChampionItemResponse(BaseModel):
 # --------------------------------------------------------------------------- #
 # Subprocess Pipeline Worker (runs inside ProcessPoolExecutor)
 # --------------------------------------------------------------------------- #
+class SaveLocalExportPayload(BaseModel):
+    """Payload accepted by ``POST /api/export/save-local``."""
+
+    artifact_url: str
+    filename: str | None = None
+
+
+class VdbPathInspectPayload(BaseModel):
+    """Payload accepted by ``POST /api/vdb/inspect-path``."""
+
+    path: str
+
+
 def _serialize_cfd_result(run_id: str, cfd: NozzleCFDResult) -> dict[str, Any]:
     return {
         "Cf_cfd": float(cfd.Cf_cfd),
         "Cf_ideal": float(cfd.Cf_ideal),
         "eta_nozzle_cfd": float(cfd.eta_nozzle_cfd),
         "thrust_cfd_N": float(cfd.thrust_cfd_N),
+        "thrust_coeff_cf": float(cfd.Cf_cfd),
         "max_mach": float(cfd.max_mach),
         "peak_wall_heat_flux_W_m2": float(cfd.peak_wall_heat_flux_W_m2),
         "flow_separation_detected": bool(cfd.flow_separation_detected),
         "separation_location_m": cfd.separation_location_m,
         "separation_reason": cfd.separation_reason,
         "iterations_completed": int(cfd.iterations_completed),
+        "solver_backend": str(cfd.solver_backend),
         "mach_contour_url": f"/api/artifacts/{run_id}/mach_contour.png",
         "wall_x_m": [round(float(v), 5) for v in cfd.wall_x_m[::2]],
         "wall_pressure_Pa": [round(float(v), 1) for v in cfd.wall_pressure_Pa[::2]],
         "wall_heat_flux_W_m2": [round(float(v), 1) for v in cfd.wall_heat_flux_W_m2[::2]],
+        "mach_field": list(cfd.mach_field),
+        "pressure_field": list(cfd.pressure_field),
+        "temperature_field": list(cfd.temperature_field),
+        "wall_contours": [[round(float(px), 5), round(float(py), 5)] for px, py in cfd.wall_contours],
     }
 
 
@@ -784,12 +817,20 @@ def _serialize_flight_result(flight: FlightMissionResult) -> dict[str, Any]:
         "min_static_margin_calibers": float(flight.min_static_margin_calibers),
         "max_static_margin_calibers": float(flight.max_static_margin_calibers),
         "burnout_time_s": float(flight.burnout_time_s),
+        "downrange_at_apogee_m": float(flight.downrange_at_apogee_m),
+        "max_g": float(flight.max_g),
+        "solver_backend": str(flight.solver_backend),
         "t_s": list(flight.t_s),
         "altitude_m": list(flight.altitude_m),
         "velocity_m_s": list(flight.velocity_m_s),
         "acceleration_m_s2": list(flight.acceleration_m_s2),
         "mach_profile": list(flight.mach_profile),
         "dynamic_pressure_Pa": list(flight.dynamic_pressure_Pa),
+        "downrange_m": list(flight.downrange_m),
+        "pitch_deg": list(flight.pitch_deg),
+        "yaw_deg": list(flight.yaw_deg),
+        "gimbal_pitch_deg": list(flight.gimbal_pitch_deg),
+        "gimbal_yaw_deg": list(flight.gimbal_yaw_deg),
         "airframe": {
             "airframe_mass_kg": float(flight.airframe.airframe_mass_kg),
             "caliber_m": float(flight.airframe.caliber_m),
@@ -1878,71 +1919,334 @@ _DRAWING_DXF_FILENAMES: Final[tuple[str, ...]] = (
 )
 
 
+def _load_run_context(
+    run_id: str,
+    out_root: Path,
+    mem_path: Path,
+    prop_db_path: Path,
+) -> tuple[Path, DesignRequirements, dict[str, Any], ManufacturingProfile, str, float]:
+    """Resolve ``(run_dir, requirements, summary_data, dfm_profile, cal_ver, soak_margin)`` cleanly across all regimes."""
+    run_dir = out_root / "runs" / run_id
+    summary_file = run_dir / "summary.json"
+    if summary_file.is_file():
+        sdata: dict[str, Any] = json.loads(summary_file.read_text(encoding="utf-8"))
+        if isinstance(sdata.get("requirements"), dict):
+            req = DesignRequirements.model_validate(sdata["requirements"])
+            dfm_raw = str(sdata.get("dfm_profile") or ManufacturingProfile.CNC_LATHE_MILL.value)
+            try:
+                dfm_prof = ManufacturingProfile(dfm_raw)
+            except ValueError:
+                dfm_prof = ManufacturingProfile.CNC_LATHE_MILL
+            cal_ver = str(sdata.get("calibration_version", "v1.2.0"))
+            soak_m = float(sdata.get("thermal_soak_margin", 0.35))
+            return run_dir, req, sdata, dfm_prof, cal_ver, soak_m
+
+    run_dir = _hydrate_historical_run(run_id, out_root, mem_path, prop_db_path)
+    rec = get_design_run(run_id, db_path=mem_path)
+    summary_file = run_dir / "summary.json"
+    sdata = json.loads(summary_file.read_text(encoding="utf-8")) if summary_file.is_file() else {}
+    return (
+        run_dir,
+        rec.requirements,
+        sdata,
+        rec.dfm_profile,
+        rec.calibration_version,
+        float(rec.thermal_soak_margin),
+    )
+
+
+def _ensure_cam_and_specs_files(
+    *,
+    run_id: str,
+    run_dir: Path,
+    req: DesignRequirements,
+    summary_data: dict[str, Any],
+    prop_db_path: Path,
+    sol_state: Any,
+) -> dict[str, Any]:
+    """Ensure ``.cli``, ``.ngc``, analytical ``.step``, ``.stl``, and ``manufacturing_specs.json`` exist."""
+    import polecat_sk
+
+    from polecat_rt.cad_bridge.step_reconstructor import reconstruct_step_from_sdf
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    desc = sol_state.cad_descriptor
+    r_od_m = max(
+        0.025,
+        (
+            float(sol_state.casing.outer_diameter_m) * 0.5
+            if sol_state.casing is not None
+            else (float(desc.chamber_outer_radius_m) if desc is not None else 0.5 * req.max_outer_diameter_m)
+        ),
+    )
+    r_in_m = max(
+        0.010,
+        (
+            float(sol_state.casing.inner_diameter_m) * 0.5
+            if sol_state.casing is not None
+            else (float(desc.chamber_inner_radius_m) if desc is not None else max(0.010, r_od_m - 0.008))
+        ),
+    )
+    if r_in_m >= r_od_m - 0.002:
+        r_in_m = max(0.008, r_od_m - 0.005)
+    len_m = max(
+        0.08,
+        (
+            float(sol_state.casing.length_m)
+            if sol_state.casing is not None
+            else (float(desc.chamber_length_m) if desc is not None else 0.14)
+        ),
+    )
+
+    sdf_node = None
+    sparse_field = None
+    cli_path = run_dir / "lpbf_slices.cli"
+    ngc_path = run_dir / "post_machining_ports_flanges.ngc"
+    step_candidates = [
+        run_dir / "motor_assembly.step",
+        run_dir / "regen_chamber_assembly.step",
+        run_dir / "aerospike_assembly.step",
+        run_dir / "engine_analytical.step",
+    ]
+    has_step = any(p.is_file() and p.stat().st_size > 128 for p in step_candidates)
+    stl_path = run_dir / "engine_monolithic.stl"
+
+    if not has_step or not cli_path.is_file() or cli_path.stat().st_size < 32:
+        sdf_node = polecat_sk.SdfNode.cylinder(r_od_m, len_m).subtract(
+            polecat_sk.SdfNode.cylinder(r_in_m, len_m + 0.02)
+        )
+        sparse_field = polecat_sk.SparseField.from_sdf(sdf_node, voxel_size_mm=1.6)
+
+    if not has_step and sdf_node is not None:
+        reconstruct_step_from_sdf(
+            sdf_node,
+            run_dir / "motor_assembly.step",
+            adaptive_octree=True,
+            min_cell_size_mm=1.2,
+            max_cell_size_mm=2.5,
+        )
+
+    if not stl_path.is_file() or stl_path.stat().st_size < 84:
+        asm_glb = run_dir / "assembly.glb"
+        if asm_glb.is_file() and asm_glb.stat().st_size > 128:
+            loaded = trimesh.load(asm_glb, force="mesh")
+            if isinstance(loaded, trimesh.Scene):
+                loaded = trimesh.util.concatenate(list(loaded.geometry.values()))
+            if isinstance(loaded, trimesh.Trimesh) and len(loaded.faces) > 0:
+                loaded.export(stl_path)
+        elif sparse_field is not None:
+            sparse_field.extract_mesh().export_stl(stl_path)
+
+    if not cli_path.is_file() or cli_path.stat().st_size < 32:
+        assert sparse_field is not None
+        bmin, bmax = sparse_field.bounds()
+        z_mid_mm = 0.5 * (float(bmin[2]) + float(bmax[2])) * 1.0e3
+        stack = polecat_sk.slice_sparse_field_for_lpbf(
+            sparse_field,
+            layer_height_mm=0.25,
+            hatch_spacing_mm=0.20,
+            z_min_mm=z_mid_mm - 6.0,
+            z_max_mm=z_mid_mm + 6.0,
+            max_layers=40,
+        )
+        stack.export_cli(cli_path)
+
+    if not ngc_path.is_file() or ngc_path.stat().st_size < 32:
+        r_od_mm = r_od_m * 1.0e3
+        r_in_mm = r_in_m * 1.0e3
+        prog = polecat_sk.compile_lathe_gcode(
+            part_name=f"PCW_{run_id}",
+            stock_outer_radius_mm=r_od_mm + 3.0,
+            stock_inner_radius_mm=max(4.0, r_in_mm - 2.0),
+            stock_z_min_mm=-2.0,
+            stock_z_max_mm=max(42.0, min(len_m * 1.0e3, 180.0)),
+            od_profile_zr_mm=[(0.0, r_od_mm), (38.0, r_od_mm)],
+            id_profile_zr_mm=[(0.0, r_in_mm), (38.0, r_in_mm)],
+            grooves=[("AS568_GLAND", 6.0, 9.5, r_od_mm, max(3.0, r_od_mm - 2.2), False, 0.4, 3.0)],
+            threads=[("CLOSING_THREAD", 22.0, 34.0, r_od_mm, 1.5, False, 4)],
+            dialect="linuxcnc",
+        )
+        prog.export_ngc(ngc_path)
+
+    bal = sol_state.ballistics
+    specs = {
+        "polecat_version": __version__,
+        "run_id": run_id,
+        "propulsion_regime": req.propulsion_regime.value,
+        "nozzle_architecture": req.nozzle_architecture.value,
+        "propellant_id": req.propellant_id.value,
+        "propellant_pair_id": (
+            req.liquid_config.propellant_pair_id.value
+            if req.liquid_config is not None
+            else (req.hybrid_config.propellant_pair_id.value if req.hybrid_config is not None else None)
+        ),
+        "casing_material_id": req.casing_material_id.value,
+        "nozzle_material_id": req.nozzle_material_id.value,
+        "closure_type": req.closure_type.value,
+        "engine_cycle": req.engine_cycle.value,
+        "outer_diameter_mm": round(2.0 * r_od_m * 1.0e3, 3),
+        "inner_diameter_mm": round(2.0 * r_in_m * 1.0e3, 3),
+        "max_Pc_Pa": float(bal.max_chamber_pressure_Pa if bal is not None else req.design_chamber_pressure_Pa),
+        "F_avg_N": float(bal.avg_thrust_N if bal is not None else req.target_avg_thrust_N),
+        "specific_impulse_s": float(bal.specific_impulse_s if bal is not None else summary_data.get("specific_impulse_s", 140.0)),
+        "total_impulse_Ns": float(bal.total_impulse_Ns if bal is not None else req.target_avg_thrust_N * req.burn_time_s),
+        "burn_time_s": float(bal.burn_time_s if bal is not None else req.burn_time_s),
+        "dfm_passed": bool(summary_data.get("dfm_passed", True)),
+        "fos_actual": float(summary_data.get("fos_actual", req.safety_factor)),
+    }
+    (run_dir / "manufacturing_specs.json").write_text(json.dumps(specs, indent=2), encoding="utf-8")
+    _ = prop_db_path
+    return specs
+
+
 def _ensure_manufacturing_pack_zip(
     run_id: str,
     out_root: Path,
     mem_path: Path,
     prop_db_path: Path,
 ) -> tuple[Path, str]:
-    """Ensure 2D DXF drawings, fabrication PDF, and STEP files exist, then bundle into a ZIP."""
-    run_dir = _hydrate_historical_run(run_id, out_root, mem_path, prop_db_path)
+    """Ensure STEP, STL, GLB, NGC, CLI, DXF, PDF & manufacturing_specs.json exist and bundle into ZIP."""
+    run_dir, req, summary_data, dfm_profile, cal_ver, soak_margin = _load_run_context(
+        run_id, out_root, mem_path, prop_db_path
+    )
+    sol_prop = solve_propulsion(req, db_path=prop_db_path)
     pdf_name = f"fabrication_pack_{run_id}.pdf"
-    expected_drawings = [run_dir / name for name in _DRAWING_DXF_FILENAMES]
-    expected_drawings.append(run_dir / pdf_name)
+    is_solid_tube = (
+        req.propulsion_regime is PropulsionRegime.SOLID
+        and req.nozzle_architecture is not NozzleArchitecture.TOROIDAL_AEROSPIKE
+    )
 
-    if any(not p.is_file() for p in expected_drawings):
-        rec = get_design_run(run_id, db_path=mem_path)
-        summary_file = run_dir / "summary.json"
-        summary_data: dict[str, Any] = (
-            json.loads(summary_file.read_text(encoding="utf-8")) if summary_file.is_file() else {}
-        )
-        req = rec.requirements
-        sol_1d = solve_ballistics_1d(req, db_path=prop_db_path)
-        cad_res = generate_motor_cad(sol_1d.state, output_dir=run_dir, db_path=prop_db_path)
-        dfm_rep = validate_dfm(
-            cad_res,
-            profile=rec.dfm_profile,
-            memory_db_path=mem_path,
-            db_path=prop_db_path,
-        )
-        fos_struct = float(
-            summary_data.get("fos_actual", dfm_rep.monte_carlo.nominal_safety_factor)
-        )
-        peak_casing_k = float(summary_data.get("peak_casing_temp_K", DEFAULT_CASING_WALL_TEMP_K))
-        peak_nozzle_k = float(summary_data.get("peak_nozzle_temp_K", 1150.0))
-        generate_drawing_pack(
-            cad_res,
-            run_id=run_id,
-            output_dir=run_dir,
-            dfm_report=dfm_rep,
-            fos_structural=fos_struct,
-            required_safety_factor=float(req.safety_factor),
-            thermal_soak_margin=float(rec.thermal_soak_margin),
-            peak_casing_temp_K=peak_casing_k,
-            peak_nozzle_temp_K=peak_nozzle_k,
-            calibration_version=rec.calibration_version,
-            db_path=prop_db_path,
-        )
+    if is_solid_tube:
+        expected_drawings = [run_dir / name for name in _DRAWING_DXF_FILENAMES] + [run_dir / pdf_name]
+        if any(not p.is_file() for p in expected_drawings):
+            cad_res = generate_motor_cad(sol_prop.state, output_dir=run_dir, db_path=prop_db_path)
+            dfm_rep = validate_dfm(
+                cad_res,
+                profile=dfm_profile,
+                memory_db_path=mem_path,
+                db_path=prop_db_path,
+            )
+            fos_struct = float(
+                summary_data.get("fos_actual", dfm_rep.monte_carlo.nominal_safety_factor)
+            )
+            peak_casing_k = float(summary_data.get("peak_casing_temp_K", DEFAULT_CASING_WALL_TEMP_K))
+            peak_nozzle_k = float(summary_data.get("peak_nozzle_temp_K", 1150.0))
+            generate_drawing_pack(
+                cad_res,
+                run_id=run_id,
+                output_dir=run_dir,
+                dfm_report=dfm_rep,
+                fos_structural=fos_struct,
+                required_safety_factor=float(req.safety_factor),
+                thermal_soak_margin=soak_margin,
+                peak_casing_temp_K=peak_casing_k,
+                peak_nozzle_temp_K=peak_nozzle_k,
+                calibration_version=cal_ver,
+                db_path=prop_db_path,
+            )
+    else:
+        bp_pdf = run_dir / f"blueprints_{run_id}_light.pdf"
+        if not bp_pdf.is_file():
+            meta = BlueprintMetadata(
+                part_number=f"PCW-{run_id[:8].upper()}",
+                revision="REV-A",
+                title=f"{req.propulsion_regime.value} {req.nozzle_architecture.value}",
+                material=(
+                    (req.liquid_config.liner_material if req.liquid_config is not None else None)
+                    or req.casing_material_id.value
+                ),
+                mass_kg=float(summary_data.get("dry_mass_kg", 2.5)),
+                nozzle_architecture=req.nozzle_architecture.value,
+                propulsion_regime=req.propulsion_regime.value,
+                engine_cycle=req.engine_cycle.value,
+                fos_structural=float(summary_data.get("fos_actual", req.safety_factor)),
+            )
+            z_mm = np.asarray(sol_prop.x_axial_m, dtype=float) * 1.0e3
+            r_in_mm = np.asarray(sol_prop.r_contour_m, dtype=float) * 1.0e3
+            r_out_mm = np.maximum(r_in_mm + 4.5, 0.5 * req.max_outer_diameter_m * 1.0e3)
+            generate_engineering_blueprints(
+                output_dir=run_dir,
+                theme="light",
+                z_mm=z_mm,
+                r_inner_mm=r_in_mm,
+                r_outer_mm=r_out_mm,
+                metadata=meta,
+            )
+
+    _ensure_cam_and_specs_files(
+        run_id=run_id,
+        run_dir=run_dir,
+        req=req,
+        summary_data=summary_data,
+        prop_db_path=prop_db_path,
+        sol_state=sol_prop.state,
+    )
 
     zip_name = f"polecat_{run_id}_manufacturing_pack.zip"
     zip_path = run_dir / zip_name
-    pack_files = [
+    candidate_names = [
         "casing.step",
         "nozzle.step",
         "forward_bulkhead.step",
         "aft_ring.step",
         "motor_assembly.step",
-        *_DRAWING_DXF_FILENAMES,
-        pdf_name,
+        "regen_chamber_assembly.step",
+        "aerospike_assembly.step",
+        "engine_analytical.step",
+        "engine_monolithic.stl",
         "assembly.glb",
+        "lpbf_slices.cli",
+        "post_machining_ports_flanges.ngc",
+        "manufacturing_specs.json",
         "summary.json",
         "dfm_audit.json",
+        pdf_name,
+        *_DRAWING_DXF_FILENAMES,
     ]
+    for p in sorted(run_dir.glob("*.dxf")) + sorted(run_dir.glob("*.pdf")) + sorted(run_dir.glob("*.svg")):
+        if p.name not in candidate_names:
+            candidate_names.append(p.name)
+
     with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for fname in pack_files:
+        for fname in candidate_names:
             candidate = run_dir / fname
-            if candidate.is_file():
+            if candidate.is_file() and candidate.stat().st_size > 0:
                 zf.write(candidate, arcname=fname)
+    return zip_path, zip_name
+
+
+def _ensure_cam_slice_pack_zip(
+    run_id: str,
+    out_root: Path,
+    mem_path: Path,
+    prop_db_path: Path,
+) -> tuple[Path, str]:
+    """Ensure ``.ngc``, ``.cli``, DFM & specs exist, and bundle into ``polecat_{run_id}_cam_slice_pack.zip``."""
+    run_dir, req, summary_data, _, _, _ = _load_run_context(
+        run_id, out_root, mem_path, prop_db_path
+    )
+    sol_prop = solve_propulsion(req, db_path=prop_db_path)
+    _ensure_cam_and_specs_files(
+        run_id=run_id,
+        run_dir=run_dir,
+        req=req,
+        summary_data=summary_data,
+        prop_db_path=prop_db_path,
+        sol_state=sol_prop.state,
+    )
+    zip_name = f"polecat_{run_id}_cam_slice_pack.zip"
+    zip_path = run_dir / zip_name
+    with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fname in (
+            "lpbf_slices.cli",
+            "post_machining_ports_flanges.ngc",
+            "manufacturing_specs.json",
+            "dfm_audit.json",
+            "dfm_overhang_powder_report.json",
+        ):
+            cand = run_dir / fname
+            if cand.is_file() and cand.stat().st_size > 0:
+                zf.write(cand, arcname=fname)
     return zip_path, zip_name
 
 
@@ -2244,17 +2548,24 @@ def create_app(
         if ".." in run_id or "/" in run_id:
             raise HTTPException(status_code=400, detail="Invalid run_id")
         try:
-            run_dir = _hydrate_historical_run(run_id, out_root, _mem_path(), _prop_path())
-            rec = get_design_run(run_id, db_path=_mem_path())
-            sol_1d = solve_ballistics_1d(rec.requirements, db_path=_prop_path())
-            cad_res = generate_motor_cad(sol_1d.state, output_dir=run_dir, db_path=_prop_path())
+            run_dir, req, _, _, _, _ = _load_run_context(run_id, out_root, _mem_path(), _prop_path())
+            prop_sol = solve_propulsion(req, db_path=_prop_path())
+            if (
+                req.propulsion_regime is PropulsionRegime.SOLID
+                and req.nozzle_architecture is not NozzleArchitecture.TOROIDAL_AEROSPIKE
+            ):
+                cad_res = generate_motor_cad(prop_sol.state, output_dir=run_dir, db_path=_prop_path())
+                cfd_source: Any = cad_res
+            else:
+                cfd_source = prop_sol
             cfd_res = run_nozzle_cfd(
-                cad_res,
+                cfd_source,
                 output_dir=run_dir / "cfd",
                 db_path=_prop_path(),
             )
             shutil.copy2(cfd_res.mach_contour_path, run_dir / "mach_contour.png")
-            update_run_cfd_metrics(run_id, cfd_res, db_path=_mem_path())
+            with suppress(Exception):
+                update_run_cfd_metrics(run_id, cfd_res, db_path=_mem_path())
         except Exception as exc:
             raise HTTPException(
                 status_code=500,
@@ -2280,13 +2591,19 @@ def create_app(
         if ".." in run_id or "/" in run_id:
             raise HTTPException(status_code=400, detail="Invalid run_id")
         try:
-            run_dir = _hydrate_historical_run(run_id, out_root, _mem_path(), _prop_path())
-            rec = get_design_run(run_id, db_path=_mem_path())
-            sol_1d = solve_ballistics_1d(rec.requirements, db_path=_prop_path())
-            cad_res = generate_motor_cad(sol_1d.state, output_dir=run_dir, db_path=_prop_path())
+            run_dir, req, _, _, _, _ = _load_run_context(run_id, out_root, _mem_path(), _prop_path())
+            prop_sol = solve_propulsion(req, db_path=_prop_path())
+            cad_res = (
+                generate_motor_cad(prop_sol.state, output_dir=run_dir, db_path=_prop_path())
+                if (
+                    req.propulsion_regime is PropulsionRegime.SOLID
+                    and req.nozzle_architecture is not NozzleArchitecture.TOROIDAL_AEROSPIKE
+                )
+                else None
+            )
             af_cfg = airframe.to_airframe_config() if airframe is not None else None
             flight_res = simulate_flight_mission(
-                sol_1d,
+                prop_sol,
                 cad_result=cad_res,
                 airframe=af_cfg,
                 output_dir=run_dir / "mission",
@@ -2295,7 +2612,7 @@ def create_app(
         except Exception as exc:
             raise HTTPException(
                 status_code=500,
-                detail=f"RocketPy flight simulation failed for {run_id!r}: {exc}",
+                detail=f"6-DoF flight simulation failed for {run_id!r}: {exc}",
             ) from exc
 
         payload = _serialize_flight_result(flight_res)
@@ -2664,57 +2981,6 @@ def create_app(
             ) from exc
         return res.to_api_dict()
 
-    @api.post("/api/cycle-hardware/synthesize")
-    async def synthesize_cycle_hardware_endpoint(
-        payload: CycleHardwareSynthesizePayload | None = None,
-    ) -> dict[str, Any]:
-        req = payload or CycleHardwareSynthesizePayload()
-        try:
-            res = synthesize_cycle_hardware(
-                CycleHardwareRequest(
-                    engine_cycle=req.engine_cycle,
-                    propellant_pair_id=req.propellant_pair_id,
-                    of_ratio=req.of_ratio,
-                    target_avg_thrust_N=req.target_avg_thrust_N,
-                    design_chamber_pressure_Pa=req.design_chamber_pressure_Pa,
-                    chamber_outer_radius_m=req.chamber_outer_radius_m,
-                    chamber_length_m=req.chamber_length_m,
-                    backend_mode=req.backend_mode,
-                    voxel_size_mm=req.voxel_size_mm,
-                    min_octree_cell_mm=req.min_octree_cell_mm,
-                    include_hx_lattice=req.include_hx_lattice,
-                    reconstruct_brep=req.reconstruct_brep,
-                    export_vdb=req.export_vdb,
-                    export_step=req.export_step,
-                ),
-                output_root=out_root,
-                db_path=_prop_path(),
-            )
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500,
-                detail=f"Stage 43 cycle hardware synthesis failed: {exc}",
-            ) from exc
-        return res.to_api_dict()
-
-    @api.post("/api/qualification-pack/export")
-    async def export_complete_qualification_pack_endpoint(
-        payload: QualificationPackPayload | None = None,
-    ) -> dict[str, Any]:
-        req_model = payload or QualificationPackPayload()
-        try:
-            res = build_complete_manufacturing_qualification_pack(
-                req_model.to_pack_request(),
-                output_root=out_root,
-                db_path=_prop_path(),
-            )
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500,
-                detail=f"Stage 44 complete qualification pack export failed: {exc}",
-            ) from exc
-        return res.to_api_dict()
-
     @api.get("/api/monolithic/presets")
     async def get_monolithic_presets() -> dict[str, Any]:
         return {
@@ -2738,57 +3004,6 @@ def create_app(
             raise HTTPException(
                 status_code=500,
                 detail=f"Monolithic engine synthesis failed: {exc}",
-            ) from exc
-        return res.to_api_dict()
-
-    @api.post("/api/cycle-hardware/synthesize")
-    async def synthesize_cycle_hardware_endpoint(
-        payload: CycleHardwareSynthesizePayload | None = None,
-    ) -> dict[str, Any]:
-        req = payload or CycleHardwareSynthesizePayload()
-        try:
-            res = synthesize_cycle_hardware(
-                CycleHardwareRequest(
-                    engine_cycle=req.engine_cycle,
-                    propellant_pair_id=req.propellant_pair_id,
-                    of_ratio=req.of_ratio,
-                    target_avg_thrust_N=req.target_avg_thrust_N,
-                    design_chamber_pressure_Pa=req.design_chamber_pressure_Pa,
-                    chamber_outer_radius_m=req.chamber_outer_radius_m,
-                    chamber_length_m=req.chamber_length_m,
-                    backend_mode=req.backend_mode,
-                    voxel_size_mm=req.voxel_size_mm,
-                    min_octree_cell_mm=req.min_octree_cell_mm,
-                    include_hx_lattice=req.include_hx_lattice,
-                    reconstruct_brep=req.reconstruct_brep,
-                    export_vdb=req.export_vdb,
-                    export_step=req.export_step,
-                ),
-                output_root=out_root,
-                db_path=_prop_path(),
-            )
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500,
-                detail=f"Stage 43 cycle hardware synthesis failed: {exc}",
-            ) from exc
-        return res.to_api_dict()
-
-    @api.post("/api/qualification-pack/export")
-    async def export_complete_qualification_pack_endpoint(
-        payload: QualificationPackPayload | None = None,
-    ) -> dict[str, Any]:
-        req_model = payload or QualificationPackPayload()
-        try:
-            res = build_complete_manufacturing_qualification_pack(
-                req_model.to_pack_request(),
-                output_root=out_root,
-                db_path=_prop_path(),
-            )
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500,
-                detail=f"Stage 44 complete qualification pack export failed: {exc}",
             ) from exc
         return res.to_api_dict()
 
@@ -2898,6 +3113,97 @@ def create_app(
             ) from exc
         return res.to_api_dict()
 
+    @api.post("/api/vdb/inspect")
+    async def inspect_uploaded_vdb(request: Request) -> dict[str, Any]:
+        ctype = (request.headers.get("content-type") or "").lower()
+        safe_name = Path(
+            request.query_params.get("filename")
+            or request.headers.get("x-filename")
+            or "uploaded.vdb"
+        ).name
+        try:
+            if "application/json" in ctype:
+                body_json = await request.json()
+                if isinstance(body_json, dict) and "content_b64" in body_json:
+                    if body_json.get("filename"):
+                        safe_name = Path(str(body_json["filename"])).name
+                    data = base64.b64decode(str(body_json["content_b64"]))
+                else:
+                    raise ValueError("Expected JSON with 'content_b64'")
+            else:
+                data = await request.body()
+            if not data:
+                raise ValueError("Uploaded .vdb payload is empty")
+            upload_dir = out_root / "vdb_uploads"
+            upload_dir.mkdir(parents=True, exist_ok=True)
+            tmp_path = upload_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
+            tmp_path.write_bytes(data)
+            return inspect_and_load_vdb(tmp_path, output_root=out_root)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Failed loading uploaded OpenVDB file {safe_name!r}: {exc}",
+            ) from exc
+
+    @api.post("/api/vdb/inspect-path")
+    async def inspect_vdb_from_path(payload: VdbPathInspectPayload) -> dict[str, Any]:
+        try:
+            return inspect_and_load_vdb(payload.path, output_root=out_root)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Failed inspecting OpenVDB file {payload.path!r}: {exc}",
+            ) from exc
+
+    @api.post("/api/export/save-local")
+    async def save_artifact_local_export(payload: SaveLocalExportPayload) -> dict[str, Any]:
+        raw_url = payload.artifact_url.strip()
+        if "http://" in raw_url or "https://" in raw_url:
+            raw_url = "/" + raw_url.split("://", 1)[1].split("/", 1)[-1]
+        parts = [p for p in raw_url.split("?")[0].split("/") if p]
+        if len(parts) < 4 or parts[0] != "api" or parts[1] != "artifacts" or ".." in raw_url:
+            raise HTTPException(status_code=400, detail=f"Invalid artifact URL: {payload.artifact_url!r}")
+        run_id_seg = parts[2]
+        tail = parts[3]
+
+        if tail in ("export-pack", "manufacturing-pack"):
+            src_path, default_name = _ensure_manufacturing_pack_zip(
+                run_id_seg, out_root, _mem_path(), _prop_path()
+            )
+        elif tail == "export-cam-pack":
+            src_path, default_name = _ensure_cam_slice_pack_zip(
+                run_id_seg, out_root, _mem_path(), _prop_path()
+            )
+        else:
+            default_name = Path(tail).name
+            candidates = [
+                out_root / "runs" / run_id_seg / default_name,
+                out_root / "runs" / run_id_seg / "cfd" / default_name,
+                out_root / "runs" / run_id_seg / "meshes" / default_name,
+                out_root / "cad" / default_name,
+                out_root / default_name,
+            ]
+            src_path_opt = next((p for p in candidates if p.is_file()), None)
+            if src_path_opt is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Artifact {default_name!r} not found for {run_id_seg!r}",
+                )
+            src_path = src_path_opt
+
+        out_name = Path(payload.filename or default_name).name
+        exports_dir = out_root / "exports"
+        exports_dir.mkdir(parents=True, exist_ok=True)
+        dest_path = exports_dir / out_name
+        shutil.copy2(src_path, dest_path)
+        return {
+            "saved_path": str(dest_path),
+            "filename": out_name,
+            "size_bytes": int(dest_path.stat().st_size),
+        }
+
     @api.post("/api/shapekernel/monolithic-crown")
     async def generate_shapekernel_monolithic_crown(
         payload: dict[str, Any] | None = None,
@@ -2956,6 +3262,21 @@ def create_app(
             "closure": json.loads(closure.model_dump_json()),
             "engine_cycle": json.loads(cycle.model_dump_json()) if cycle is not None else None,
         }
+
+    @api.post("/api/artifacts/{run_id}/export-cam-pack")
+    async def export_cam_slice_pack(run_id: str) -> FileResponse:
+        if ".." in run_id or "/" in run_id:
+            raise HTTPException(status_code=400, detail="Invalid run_id")
+        try:
+            zip_path, zip_name = _ensure_cam_slice_pack_zip(
+                run_id, out_root, _mem_path(), _prop_path()
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"CAM/CLI slice pack unavailable for {run_id!r}: {exc}",
+            ) from exc
+        return FileResponse(zip_path, media_type="application/zip", filename=zip_name)
 
     @api.post("/api/artifacts/{run_id}/export-pack")
     async def export_manufacturing_pack(run_id: str) -> FileResponse:
@@ -3031,6 +3352,7 @@ def create_app(
             ".ngc": "text/plain",
             ".h": "text/plain",
             ".md": "text/markdown",
+            ".html": "text/html",
             ".su2": "text/plain",
             ".csv": "text/csv",
             ".vtk": "application/octet-stream",

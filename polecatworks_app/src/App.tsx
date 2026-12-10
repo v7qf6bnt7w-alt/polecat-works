@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
   CatalogResponse,
   ChampionItem,
@@ -19,10 +20,12 @@ import {
   RunProgressEvent,
   RunSummaryPayload,
   ShapeKernelCrownPayload,
+  VdbInspectResult,
 } from "./types/polecat";
 import { Viewport3D } from "./components/Viewport3D";
 import { AnalyticsDrawer } from "./components/AnalyticsDrawer";
 import { TestStandLive } from "./components/TestStandLive";
+import { extractHttpError, saveBackendArtifact } from "./utils/exportDownload";
 
 const API_BASE = "http://127.0.0.1:8765";
 const WS_BASE = "ws://127.0.0.1:8765";
@@ -183,6 +186,10 @@ export const App: React.FC = () => {
   const [blueprintTheme, setBlueprintTheme] = useState<"light" | "dark">("light");
   const [exportingQualPack, setExportingQualPack] = useState(false);
   const [qualPackResult, setQualPackResult] = useState<QualificationPackPayload | null>(null);
+  const [vdbInspect, setVdbInspect] = useState<VdbInspectResult | null>(null);
+  const [inspectingVdb, setInspectingVdb] = useState(false);
+  const vdbInputRef = useRef<HTMLInputElement | null>(null);
+  const [toast, setToast] = useState<{ kind: "ok" | "error"; message: string; path?: string } | null>(null);
 
   const [logs, setLogs] = useState<string[]>([
     "[Polecat Works] Connected to FastAPI sidecar (127.0.0.1:8765).",
@@ -692,16 +699,16 @@ export const App: React.FC = () => {
     setExportingQualPack(true);
     setActiveStage("Bundling Complete Qualification Pack");
     appendLog(
-      `[Stage44] Generating CAD STEP/STL, CAM .cli/.ngc, 2D ${blueprintTheme} Blueprints & FMEA dossier...`
+      `[Stage44] Generating CAD STEP/STL/VDB, CAM .cli/.ngc, 2D ${blueprintTheme} Blueprints & FMEA dossier (${form.propulsion_regime} / ${form.nozzle_architecture ?? "RAO_BELL"})...`
     );
     try {
       const resp = await fetch(`${API_BASE}/api/qualification-pack/export`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          propulsion_regime:
-            form.propulsion_regime === "HYBRID" ? "HYBRID" : "LIQUID_REGEN",
-          nozzle_architecture: form.nozzle_architecture ?? "TOROIDAL_AEROSPIKE",
+          propulsion_regime: form.propulsion_regime,
+          nozzle_architecture: form.nozzle_architecture ?? "RAO_BELL",
+          propellant_id: form.propellant_id,
           propellant_pair_id: form.propellant_pair_id ?? "LOX/Ethanol_E100",
           of_ratio: form.of_ratio ?? 1.65,
           target_avg_thrust_N: form.target_avg_thrust_N,
@@ -721,7 +728,7 @@ export const App: React.FC = () => {
         }),
       });
       if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
+        throw new Error(await extractHttpError(resp));
       }
       const data: QualificationPackPayload = await resp.json();
       setQualPackResult(data);
@@ -729,17 +736,89 @@ export const App: React.FC = () => {
       appendLog(
         `[Stage44] Exported ${data.archive_entries.length} artifacts (CG=${data.cg_z_from_injector_mm.toFixed(1)} mm, ${data.fmea_status}).`
       );
-      const a = document.createElement("a");
-      a.href = `${API_BASE}${data.zip_url}`;
-      a.download = `${data.pack_id}_complete_qualification_pack.zip`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
+      await saveBackendArtifact({
+        apiBase: API_BASE,
+        urlPath: data.zip_url,
+        defaultFilename: `${data.pack_id}_complete_qualification_pack.zip`,
+        dialogTitle: "Save Complete Engine Manufacturing & Qualification Pack",
+        filterName: "ZIP Archive",
+        extensions: ["zip"],
+        onLog: appendLog,
+        onToast: setToast,
+      });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       setActiveStage("Qualification Pack Failed");
-      appendLog(`[ERROR] Qualification pack export failed: ${String(err)}`);
+      appendLog(`[ERROR] Qualification pack export failed: ${msg}`);
+      setToast({ kind: "error", message: `Qualification pack failed: ${msg}` });
     } finally {
       setExportingQualPack(false);
+    }
+  };
+
+  const handleOpenVdbInspect = async () => {
+    if ("__TAURI_INTERNALS__" in window) {
+      try {
+        const selected = await open({
+          title: "Open OpenVDB (.vdb) Grid for Inspection",
+          multiple: false,
+          filters: [{ name: "OpenVDB Grid", extensions: ["vdb"] }],
+        });
+        if (!selected || typeof selected !== "string") return;
+        setInspectingVdb(true);
+        appendLog(`[VDB] Inspecting ${selected}...`);
+        const resp = await fetch(`${API_BASE}/api/vdb/inspect-path`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: selected }),
+        });
+        if (!resp.ok) throw new Error(await extractHttpError(resp));
+        const resData: VdbInspectResult = await resp.json();
+        setVdbInspect(resData);
+        appendLog(
+          `[VDB] Loaded '${resData.grid_info.grid_name}' (v${resData.grid_info.file_version}, ${resData.grid_info.voxel_size_mm.toFixed(2)} mm, ${resData.triangle_count} tris).`
+        );
+        setToast({ kind: "ok", message: `Opened VDB: ${resData.source_filename}` });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        appendLog(`[ERROR] VDB inspect failed: ${msg}`);
+        setToast({ kind: "error", message: `VDB load failed: ${msg}` });
+      } finally {
+        setInspectingVdb(false);
+      }
+      return;
+    }
+    vdbInputRef.current?.click();
+  };
+
+  const handleVdbFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setInspectingVdb(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const resp = await fetch(
+        `${API_BASE}/api/vdb/inspect?filename=${encodeURIComponent(file.name)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: buf,
+        }
+      );
+      if (!resp.ok) throw new Error(await extractHttpError(resp));
+      const resData: VdbInspectResult = await resp.json();
+      setVdbInspect(resData);
+      appendLog(
+        `[VDB] Loaded '${resData.grid_info.grid_name}' (${resData.triangle_count} tris, Vol=${resData.enclosed_volume_cm3.toFixed(1)} cm³).`
+      );
+      setToast({ kind: "ok", message: `Opened VDB: ${resData.source_filename}` });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      appendLog(`[ERROR] VDB upload failed: ${msg}`);
+      setToast({ kind: "error", message: `VDB load failed: ${msg}` });
+    } finally {
+      setInspectingVdb(false);
     }
   };
 
@@ -1551,26 +1630,82 @@ export const App: React.FC = () => {
                       <div className="font-bold">
                         {qualPackResult.fmea_status} • CG {qualPackResult.cg_z_from_injector_mm.toFixed(1)} mm
                       </div>
-                      <div className="flex flex-wrap gap-2 underline">
-                        <a href={`${API_BASE}${qualPackResult.zip_url}`} download>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            saveBackendArtifact({
+                              apiBase: API_BASE,
+                              urlPath: qualPackResult.zip_url,
+                              defaultFilename: `${qualPackResult.pack_id}_complete_qualification_pack.zip`,
+                              dialogTitle: "Save Qualification Pack (.ZIP)",
+                              filterName: "ZIP Archive",
+                              extensions: ["zip"],
+                              onLog: appendLog,
+                              onToast: setToast,
+                            })
+                          }
+                          className="underline hover:text-cyan-100"
+                        >
                           ZIP ({qualPackResult.archive_entries.length})
-                        </a>
-                        <a
-                          href={`${API_BASE}${blueprintTheme === "dark"
-                              ? qualPackResult.blueprint_pdf_dark_url
-                              : qualPackResult.blueprint_pdf_light_url
-                            }`}
-                          target="_blank"
-                          rel="noreferrer"
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            saveBackendArtifact({
+                              apiBase: API_BASE,
+                              urlPath:
+                                blueprintTheme === "dark"
+                                  ? qualPackResult.blueprint_pdf_dark_url
+                                  : qualPackResult.blueprint_pdf_light_url,
+                              defaultFilename: `${qualPackResult.pack_id}_blueprint_${blueprintTheme}.pdf`,
+                              dialogTitle: "Save 2D Engineering Blueprint (.PDF)",
+                              filterName: "PDF Document",
+                              extensions: ["pdf"],
+                              onLog: appendLog,
+                              onToast: setToast,
+                            })
+                          }
+                          className="underline hover:text-cyan-100"
                         >
                           2D PDF
-                        </a>
-                        <a href={`${API_BASE}${qualPackResult.blueprint_dxf_url}`} download>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            saveBackendArtifact({
+                              apiBase: API_BASE,
+                              urlPath: qualPackResult.blueprint_dxf_url,
+                              defaultFilename: `${qualPackResult.pack_id}_blueprint.dxf`,
+                              dialogTitle: "Save 2D CAD Drawing (.DXF)",
+                              filterName: "AutoCAD DXF",
+                              extensions: ["dxf"],
+                              onLog: appendLog,
+                              onToast: setToast,
+                            })
+                          }
+                          className="underline hover:text-cyan-100"
+                        >
                           DXF
-                        </a>
-                        <a href={`${API_BASE}${qualPackResult.cht_plot_url}`} target="_blank" rel="noreferrer">
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            saveBackendArtifact({
+                              apiBase: API_BASE,
+                              urlPath: qualPackResult.cht_plot_url,
+                              defaultFilename: `${qualPackResult.pack_id}_cht_stress.png`,
+                              dialogTitle: "Save CHT & Stress Plot (.PNG)",
+                              filterName: "PNG Image",
+                              extensions: ["png"],
+                              onLog: appendLog,
+                              onToast: setToast,
+                            })
+                          }
+                          className="underline hover:text-cyan-100"
+                        >
                           CHT/Stress Plot
-                        </a>
+                        </button>
                       </div>
                     </div>
                   )}
@@ -1619,15 +1754,70 @@ export const App: React.FC = () => {
                         {picoResult.fem.fos_actual.toFixed(2)} • T_max {picoResult.fem.max_temp_k.toFixed(0)} K
                       </div>
                     )}
-                    {picoResult.vdb_url && (
-                      <a
-                        href={`${API_BASE}${picoResult.vdb_url}`}
-                        download={`${picoResult.pico_id}.vdb`}
-                        className="inline-block text-emerald-400 hover:underline pt-0.5"
+                    <div className="flex items-center gap-2 pt-0.5">
+                      {picoResult.vdb_url && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            saveBackendArtifact({
+                              apiBase: API_BASE,
+                              urlPath: picoResult.vdb_url!,
+                              defaultFilename: `${picoResult.pico_id}.vdb`,
+                              dialogTitle: "Save OpenVDB Grid (.vdb)",
+                              filterName: "OpenVDB Grid",
+                              extensions: ["vdb"],
+                              onLog: appendLog,
+                              onToast: setToast,
+                            })
+                          }
+                          className="text-emerald-400 hover:underline"
+                        >
+                          Save OpenVDB (.vdb)
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={inspectingVdb}
+                        onClick={handleOpenVdbInspect}
+                        className="text-sky-400 hover:underline disabled:opacity-50"
                       >
-                        Download OpenVDB (.vdb)
-                      </a>
-                    )}
+                        {inspectingVdb ? "Loading .vdb..." : "Open / Inspect .VDB"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {!picoResult && (
+                  <button
+                    type="button"
+                    disabled={inspectingVdb}
+                    onClick={handleOpenVdbInspect}
+                    className="w-full py-1 rounded border border-sky-500/40 bg-[#090909] hover:bg-sky-950/30 text-[10px] font-bold text-sky-300"
+                  >
+                    {inspectingVdb ? "Loading OpenVDB (.vdb)..." : "Open / Inspect External .VDB"}
+                  </button>
+                )}
+
+                <input
+                  ref={vdbInputRef}
+                  type="file"
+                  accept=".vdb"
+                  className="hidden"
+                  onChange={handleVdbFileUpload}
+                />
+
+                {vdbInspect && (
+                  <div className="space-y-0.5 pt-1 border-t border-sky-500/30 text-[10px] text-sky-300">
+                    <div className="font-bold truncate">
+                      VDB: {vdbInspect.grid_info.grid_name} ({vdbInspect.source_filename})
+                    </div>
+                    <div>
+                      OpenVDB v{vdbInspect.grid_info.file_version} • {vdbInspect.grid_info.voxel_size_mm.toFixed(2)} mm •{" "}
+                      {vdbInspect.triangle_count} tris
+                    </div>
+                    <div>
+                      Vol {vdbInspect.enclosed_volume_cm3.toFixed(1)} cm³ • {vdbInspect.grid_info.active_voxel_count} active vox
+                    </div>
                   </div>
                 )}
 
@@ -1664,13 +1854,15 @@ export const App: React.FC = () => {
             aerospikeTruncationPct={Math.round((form.aerospike_truncation_fraction ?? 0.32) * 100)}
             coolantChannelCount={form.coolant_channel_count ?? 32}
             helicalTwistDeg={form.helical_twist_deg ?? 15.0}
-            customGlbUrl={picoResult?.glb_url ?? shapeKernelCrown?.glb_url ?? null}
+            customGlbUrl={vdbInspect?.glb_url ?? picoResult?.glb_url ?? shapeKernelCrown?.glb_url ?? null}
             customTitle={
-              picoResult
-                ? `${picoResult.backend_used} • ${picoResult.preset}`
-                : shapeKernelCrown
-                  ? `SHAPEKERNEL • ${shapeKernelCrown.crown_id}`
-                  : null
+              vdbInspect
+                ? `VDB INSPECTOR • ${vdbInspect.grid_info.grid_name} (${vdbInspect.source_filename})`
+                : picoResult
+                  ? `${picoResult.backend_used} • ${picoResult.preset}`
+                  : shapeKernelCrown
+                    ? `SHAPEKERNEL • ${shapeKernelCrown.crown_id}`
+                    : null
             }
           />
 
@@ -1683,8 +1875,33 @@ export const App: React.FC = () => {
             champions={champions}
             onSelectRun={handleSelectRun}
             onExportLog={appendLog}
+            onToast={setToast}
             onUpdateSummary={handleUpdateSummary}
           />
+        </div>
+      )}
+
+      {toast && (
+        <div
+          className={`fixed bottom-4 right-4 z-50 max-w-md rounded border px-3 py-2 font-telemetry text-xs shadow-xl ${
+            toast.kind === "ok"
+              ? "border-emerald-500/60 bg-[#071510] text-emerald-200"
+              : "border-red-500/60 bg-[#1A0808] text-red-200"
+          }`}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-0.5 break-all">
+              <div className="font-bold">{toast.message}</div>
+              {toast.path && <div className="text-[10px] text-slate-300">{toast.path}</div>}
+            </div>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              className="text-slate-400 hover:text-white font-bold"
+            >
+              ×
+            </button>
+          </div>
         </div>
       )}
 

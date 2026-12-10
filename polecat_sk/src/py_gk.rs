@@ -29,6 +29,7 @@ use polecat_gk::primitives::{
     Sphere, Torus, TransformedSdf,
 };
 use polecat_gk::sparse_grid::{BRICK_DIM, DEFAULT_VOXEL_SIZE_MM, SparseFieldData, linear_idx};
+use polecat_gk::vdb_io::{inspect_vdb_header, read_vdb_to_sparse_field, write_sparse_field_to_vdb};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -547,6 +548,33 @@ impl PySparseField {
         });
         Self { inner: next }
     }
+
+    /// Export this sparse narrow-band SDF grid as a compliant binary OpenVDB (`.vdb`) file.
+    #[pyo3(signature = (path, grid_name="polecat_sdf"))]
+    pub fn export_vdb(
+        &self,
+        py: Python<'_>,
+        path: &str,
+        grid_name: &str,
+    ) -> PyResult<Py<pyo3::types::PyDict>> {
+        let out_path = PathBuf::from(path);
+        let gname = grid_name.to_string();
+        let field_clone = self.inner.clone();
+        let info = py
+            .detach(move || write_sparse_field_to_vdb(&field_clone, &out_path, &gname))
+            .map_err(pyo3::exceptions::PyIOError::new_err)?;
+        vdb_info_to_pydict(py, &info)
+    }
+
+    /// Load a binary OpenVDB (`.vdb`) file into a ``SparseField`` for inspection & Dual Contouring.
+    #[staticmethod]
+    pub fn from_vdb(py: Python<'_>, path: &str) -> PyResult<Self> {
+        let in_path = PathBuf::from(path);
+        let (field, _info) = py
+            .detach(move || read_vdb_to_sparse_field(&in_path))
+            .map_err(pyo3::exceptions::PyIOError::new_err)?;
+        Ok(Self { inner: field })
+    }
 }
 
 /// Watertight sharp-featured mesh extracted by Dual Contouring with QEF corner solving.
@@ -751,6 +779,38 @@ impl PyExtractedMesh {
         })
         .map_err(|e| pyo3::exceptions::PyIOError::new_err(e.to_string()))
     }
+}
+
+fn vdb_info_to_pydict(
+    py: Python<'_>,
+    info: &polecat_gk::vdb_io::VdbGridInfo,
+) -> PyResult<Py<pyo3::types::PyDict>> {
+    let d = pyo3::types::PyDict::new(py);
+    d.set_item("file_version", info.file_version)?;
+    d.set_item("lib_major", info.lib_major)?;
+    d.set_item("lib_minor", info.lib_minor)?;
+    d.set_item("grid_name", &info.grid_name)?;
+    d.set_item("grid_type", &info.grid_type)?;
+    d.set_item("grid_class", &info.grid_class)?;
+    d.set_item("compression_flags", info.compression_flags)?;
+    d.set_item("voxel_size_mm", info.voxel_size_mm)?;
+    d.set_item("background_vdb", info.background_vdb)?;
+    d.set_item("active_voxel_count", info.active_voxel_count)?;
+    d.set_item("leaf_count", info.leaf_count)?;
+    d.set_item("bbox_min", info.bbox_min)?;
+    d.set_item("bbox_max", info.bbox_max)?;
+    d.set_item("file_size_bytes", info.file_size_bytes)?;
+    Ok(d.unbind())
+}
+
+/// Inspect OpenVDB (`.vdb`) header & grid descriptor metadata.
+#[pyfunction]
+pub fn inspect_vdb_file(py: Python<'_>, path: &str) -> PyResult<Py<pyo3::types::PyDict>> {
+    let in_path = PathBuf::from(path);
+    let info = py
+        .detach(move || inspect_vdb_header(&in_path))
+        .map_err(pyo3::exceptions::PyIOError::new_err)?;
+    vdb_info_to_pydict(py, &info)
 }
 
 /// Native narrow-band SDF DFM audit report (overhangs, minimum walls, trapped-powder check).
