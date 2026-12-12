@@ -1,0 +1,16 @@
+[package]
+name = "py_bindings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-copy PyO3/maturin Python FFI over Propulsion CEM Rust arenas and SoA coupling buffers"
+
+[lib]
+name = "py_bindings"
+crate-type = ["rlib"]
+
+[dependencies]
+gk_core = { path = "../gk_core" }
+mesh_bridge = { path = "../mesh_bridge" }
+physics_tier1 = { path = "../physics_tier1" }
+dag_runtime = { path = "../dag_runtime" }

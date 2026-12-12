@@ -1,0 +1,14 @@
+[package]
+name = "solver_adapters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Isolated async Tier-2/Tier-3 drivers for SU2 (RANS, Cantera, Discrete Adjoint) and CalculiX"
+
+[lib]
+name = "solver_adapters"
+crate-type = ["rlib"]
+
+[dependencies]
+mesh_bridge = { path = "../mesh_bridge" }
+physics_tier1 = { path = "../physics_tier1" }

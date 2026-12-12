@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <!-- Override submodule ContinuousIntegrationBuild=true so local builds work cleanly -->
+    <ContinuousIntegrationBuild>false</ContinuousIntegrationBuild>
+    <EmbedUntrackedSources>false</EmbedUntrackedSources>
+  </PropertyGroup>
+</Project>

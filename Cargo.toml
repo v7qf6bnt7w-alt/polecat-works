@@ -1,6 +1,14 @@
 [workspace]
 resolver = "2"
 members = [
+    "gk_core",
+    "mesh_bridge",
+    "physics_tier1",
+    "solver_adapters",
+    "dag_runtime",
+    "py_bindings",
+    "worklab/rust_daq",
+    # Legacy v1.2 crates retained until module-by-module migration completes in Gates 2-6
     "polecat_gk",
     "polecat_sk",
     "polecat_rt/rust_compute",
@@ -10,4 +18,6 @@ exclude = [
 ]
 
 [workspace.package]
-version = "1.2.0"
+version = "2.0.0-alpha.1"
+edition = "2024"
+license = "MIT"

@@ -7,6 +7,9 @@ dist/
 
 # Environments
 .venv/
+venv/
+.dotnet/
+.vscode/
 
 # Tooling caches
 .pytest_cache/
@@ -15,34 +18,47 @@ dist/
 .coverage
 htmlcov/
 
-# Generated artifacts: the property database is rebuilt deterministically
-# from the seed tables in polecat/database.py (`polecat-seed-db`).
+# Generated artifacts: property & run databases
 data/*.db
 data/*.db.tmp
 data/*.db-journal
+data/*.db-shm
+data/*.db-wal
+
+# Native C++20 runtime & .NET build outputs
+native/picogk_runtime_linux/build/
+**/bin/
+**/obj/
+PicoGK_*.log
+*.log
 
 # Desktop (Node / Vite / Tauri / Rust)
 desktop/node_modules/
 desktop/dist/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
+polecatworks_app/node_modules/
+polecatworks_app/dist/
+polecatworks_app/src-tauri/target/
+desktop_app/node_modules/
+desktop_app/dist/
+desktop_app/src-tauri/target/
 
 # Solver scratch
 spooles.out
+*.cvg
+*.dat
+*.sta
 
-# Build artifacts & environments
+# Build artifacts & libraries
 **/target/
 target/
 node_modules/
-.venv/
-venv/
-__pycache__/
 *.rlib
 *.so
 *.a
-# Runtime PicoGK / Dual-Contouring binary artifacts
+
+# Runtime OpenVDB / Dual-Contouring binary artifacts
 *.glb
 *.vdb
 outputs/
-data/*.db-shm
-data/*.db-wal

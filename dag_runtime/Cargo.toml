@@ -1,0 +1,14 @@
+[package]
+name = "dag_runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "BLAKE3 Merkle DAG provenance engine, SQLite run index, artifact store, and Physical Justification Ledger"
+
+[lib]
+name = "dag_runtime"
+crate-type = ["rlib"]
+
+[dependencies]
+gk_core = { path = "../gk_core" }
+physics_tier1 = { path = "../physics_tier1" }

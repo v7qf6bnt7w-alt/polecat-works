@@ -1,0 +1,15 @@
+[package]
+name = "physics_tier1"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sub-50ms Tier-1 rocket propulsion solvers: axisymmetric MOC, wake models, supercritical CHT, solid/hybrid/6-DOF"
+
+[lib]
+name = "physics_tier1"
+crate-type = ["rlib"]
+
+[dependencies]
+gk_core = { path = "../gk_core" }
+mesh_bridge = { path = "../mesh_bridge" }
+rayon = "1.12.0"

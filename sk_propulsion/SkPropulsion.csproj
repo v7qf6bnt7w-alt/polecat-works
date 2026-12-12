@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>PropulsionCEM.SkPropulsion</RootNamespace>
+    <AssemblyName>SkPropulsion</AssemblyName>
+    <DefaultItemExcludes>$(DefaultItemExcludes);SkPropulsion.Tests/**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../gk_core/dotnet/GkCore.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Upstream open-source computational engineering libraries compiled directly as part of SkPropulsion -->
+    <Compile Include="../third_party/LEAP71_ShapeKernel/ShapeKernel/**/*.cs"
+             Link="Upstream/ShapeKernel/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../third_party/LEAP71_LatticeLibrary/ImplicitLibrary/**/*.cs"
+             Link="Upstream/ImplicitLibrary/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../third_party/LEAP71_LatticeLibrary/LatticeLibrary/**/*.cs"
+             Link="Upstream/LatticeLibrary/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../third_party/LEAP71_QuasiCrystals/PenrosePattern/**/*.cs"
+             Link="Upstream/PenrosePattern/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../third_party/LEAP71_QuasiCrystals/QuasiCrystal/**/*.cs"
+             Link="Upstream/QuasiCrystal/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

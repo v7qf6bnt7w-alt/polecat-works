@@ -22,6 +22,7 @@ import argparse
 import asyncio
 import base64
 import json
+import multiprocessing
 import os
 import shutil
 import sqlite3
@@ -2298,9 +2299,11 @@ def create_app(
     pool_holder: dict[str, ProcessPoolExecutor] = {}
     daq_sessions: dict[str, dict[str, Any]] = {}
 
+    mp_ctx = multiprocessing.get_context("spawn")
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        pool_holder["pool"] = ProcessPoolExecutor(max_workers=max_workers)
+        pool_holder["pool"] = ProcessPoolExecutor(max_workers=max_workers, mp_context=mp_ctx)
         try:
             yield
         finally:
@@ -2436,7 +2439,7 @@ def create_app(
 
         pool = pool_holder.get("pool")
         if pool is None:
-            pool = ProcessPoolExecutor(max_workers=max_workers)
+            pool = ProcessPoolExecutor(max_workers=max_workers, mp_context=mp_ctx)
             pool_holder["pool"] = pool
 
         fut = pool.submit(

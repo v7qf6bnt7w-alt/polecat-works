@@ -1,0 +1,15 @@
+[package]
+name = "gk_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Double-precision analytical B-Rep, CST, and MOC propulsion geometry kernel"
+
+[lib]
+name = "gk_core"
+crate-type = ["rlib"]
+
+[dependencies]
+glam = "0.34.3"
+rayon = "1.12.0"
+rustc-hash = "2.1.3"

@@ -28,10 +28,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
+name = "dag_runtime"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "gk_core",
+ "physics_tier1",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
+name = "gk_core"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "glam",
+ "rayon",
+ "rustc-hash",
+]
 
 [[package]]
 name = "glam"
@@ -52,10 +69,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "mesh_bridge"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "gk_core",
+ "glam",
+ "rayon",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "physics_tier1"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "gk_core",
+ "mesh_bridge",
+ "rayon",
+]
 
 [[package]]
 name = "polecat_gk"
@@ -102,6 +137,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "py_bindings"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "dag_runtime",
+ "gk_core",
+ "mesh_bridge",
+ "physics_tier1",
 ]
 
 [[package]]
@@ -227,6 +272,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "solver_adapters"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "mesh_bridge",
+ "physics_tier1",
+]
+
+[[package]]
 name = "syn"
 version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -248,3 +301,10 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "worklab_daq"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "dag_runtime",
+]

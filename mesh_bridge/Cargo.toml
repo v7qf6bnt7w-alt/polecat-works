@@ -1,0 +1,15 @@
+[package]
+name = "mesh_bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hermite Dual Contouring, BoundaryPatchId tagging, Gmsh/CalculiX meshing, and 64B-aligned SoA FieldCouplingBuffer"
+
+[lib]
+name = "mesh_bridge"
+crate-type = ["rlib"]
+
+[dependencies]
+gk_core = { path = "../gk_core" }
+glam = "0.34.3"
+rayon = "1.12.0"

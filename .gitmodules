@@ -1,0 +1,12 @@
+[submodule "third_party/PicoGK"]
+	path = third_party/PicoGK
+	url = https://github.com/leap71/PicoGK.git
+[submodule "third_party/LEAP71_ShapeKernel"]
+	path = third_party/LEAP71_ShapeKernel
+	url = https://github.com/leap71/LEAP71_ShapeKernel.git
+[submodule "third_party/LEAP71_LatticeLibrary"]
+	path = third_party/LEAP71_LatticeLibrary
+	url = https://github.com/leap71/LEAP71_LatticeLibrary.git
+[submodule "third_party/LEAP71_QuasiCrystals"]
+	path = third_party/LEAP71_QuasiCrystals
+	url = https://github.com/leap71/LEAP71_QuasiCrystals.git

@@ -1,0 +1,13 @@
+[package]
+name = "worklab_daq"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Experimental Worklab lock-free DAQ ring buffer and telemetry ingestion"
+
+[lib]
+name = "worklab_daq"
+crate-type = ["rlib"]
+
+[dependencies]
+dag_runtime = { path = "../../dag_runtime" }
